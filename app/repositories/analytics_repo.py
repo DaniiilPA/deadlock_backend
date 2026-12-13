@@ -1,5 +1,4 @@
 import uuid
-from datetime import datetime
 from typing import Sequence
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -46,20 +45,39 @@ class AnalyticsRepository:
         )
         return await self._session.scalar(query)
 
-    async def get_latest_intervals_per_camera(
-        self, project_id: uuid.UUID, since_datetime: datetime | None = None
-    ) -> Sequence[CameraIntervalAnalytics]:
-        query = select(CameraIntervalAnalytics).where(
-            CameraIntervalAnalytics.project_id == project_id
+    async def get_latest_project_interval(
+        self, project_id: uuid.UUID
+    ) -> CameraIntervalAnalytics | None:
+        """Return the latest project-wide interval summary (camera_id IS NULL),
+        falling back to the single latest row for legacy per-camera records."""
+        project_wide_query = (
+            select(CameraIntervalAnalytics)
+            .where(
+                CameraIntervalAnalytics.project_id == project_id,
+                CameraIntervalAnalytics.camera_id.is_(None),
+            )
+            .order_by(
+                CameraIntervalAnalytics.interval_end.desc(),
+                CameraIntervalAnalytics.created_at.desc(),
+                CameraIntervalAnalytics.id.desc(),
+            )
+            .limit(1)
         )
-        if since_datetime:
-            query = query.where(CameraIntervalAnalytics.interval_end >= since_datetime)
+        project_wide = await self._session.scalar(project_wide_query)
+        if project_wide is not None:
+            return project_wide
 
-        query = query.distinct(CameraIntervalAnalytics.camera_id).order_by(
-            CameraIntervalAnalytics.camera_id,
-            CameraIntervalAnalytics.interval_end.desc(),
+        fallback_query = (
+            select(CameraIntervalAnalytics)
+            .where(CameraIntervalAnalytics.project_id == project_id)
+            .order_by(
+                CameraIntervalAnalytics.interval_end.desc(),
+                CameraIntervalAnalytics.created_at.desc(),
+                CameraIntervalAnalytics.id.desc(),
+            )
+            .limit(1)
         )
-        return (await self._session.scalars(query)).all()
+        return await self._session.scalar(fallback_query)
 
     async def get_department_counts(self) -> dict[str, int]:
         alert_query = select(

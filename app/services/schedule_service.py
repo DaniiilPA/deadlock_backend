@@ -146,9 +146,11 @@ class ScheduleService:
 
         return result
 
-    async def sync_stage_statuses(self, project_id: uuid.UUID) -> None:
+    async def sync_stage_statuses(
+        self, project_id: uuid.UUID, now: datetime | None = None
+    ) -> list[ProjectSchedule]:
         schedules = await self._repo.get_schedules_by_project_id(project_id)
-        now = datetime.now(timezone.utc)
+        current_now = ensure_utc(now) or datetime.now(timezone.utc)
         changed = False
 
         for s in schedules:
@@ -158,17 +160,18 @@ class ScheduleService:
             start_dt = ensure_utc(s.base_start_date)
             end_dt = ensure_utc(s.base_end_date)
 
-            if now >= start_dt and s.status == ScheduleStatusEnum.PLANNED.value:
+            if current_now >= start_dt and s.status == ScheduleStatusEnum.PLANNED.value:
                 s.status = ScheduleStatusEnum.IN_PROGRESS.value
-                s.actual_start_date = now
+                s.actual_start_date = current_now
                 changed = True
 
-            if now > end_dt and s.status == ScheduleStatusEnum.IN_PROGRESS.value:
+            if current_now > end_dt and s.status == ScheduleStatusEnum.IN_PROGRESS.value:
                 s.status = ScheduleStatusEnum.DELAYED.value
                 changed = True
 
         if changed:
             await self._session.commit()
+        return schedules
 
     async def sync_all_active_projects_stages(self) -> None:
         project_ids = await self._repo.get_active_project_ids()

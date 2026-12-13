@@ -3,16 +3,19 @@ from datetime import datetime, timezone
 import logging
 import os
 import threading
+import uuid
 import httpx
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.config import settings
 from app.core.url_safety import UnsafeStreamURLError, resolve_camera_stream_target
 from app.core.worker_config import get_worker_config
-from app.db.models import CameraFrameAnalysis, Project
+from app.db.models import Project
 from app.db.session import AsyncSessionLocal
 from app.ml.model import ModelPipeline
+from app.services.monitoring_service import MonitoringService
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] [VISION] %(message)s")
 logger = logging.getLogger("vision")
@@ -39,6 +42,15 @@ def _process_frame_sync(image_path: str):
 def _write_bytes_sync(target_path: str, payload: bytes) -> None:
     with open(target_path, "wb") as f:
         f.write(payload)
+
+
+def _remove_file_quietly(target_path: str) -> None:
+    try:
+        os.remove(target_path)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        logger.warning("Не удалось удалить временный кадр %s: %s", target_path, exc)
 
 
 async def fetch_camera_frame(client: httpx.AsyncClient, stream_url: str, target_path: str) -> bool:
@@ -98,9 +110,65 @@ async def fetch_camera_frame(client: httpx.AsyncClient, stream_url: str, target_
         return False
 
 
+async def capture_active_projects_once(
+    http_client: httpx.AsyncClient,
+    session: AsyncSession,
+) -> int:
+    """Capture and process one frame for every active camera of every ACTIVE project,
+    isolating per-camera errors and cleaning up orphan JPEGs on failure."""
+    await asyncio.to_thread(os.makedirs, settings.STORAGE_DIR, exist_ok=True)
+    monitoring = MonitoringService(session)
+
+    stmt = (
+        select(Project)
+        .where(Project.status == "ACTIVE")
+        .options(selectinload(Project.cameras))
+    )
+    projects = (await session.scalars(stmt)).all()
+
+    # Extract plain values up front so a per-camera rollback never expires iterated ORM objects
+    camera_targets: list[tuple[uuid.UUID, uuid.UUID, str]] = [
+        (project.id, camera.id, camera.stream_url)
+        for project in projects
+        for camera in project.cameras
+        if camera.is_active
+    ]
+
+    saved_count = 0
+    for project_id, camera_id, stream_url in camera_targets:
+        captured_at = datetime.now(timezone.utc)
+        filename = f"cam_{camera_id}_{int(captured_at.timestamp())}_{uuid.uuid4().hex[:8]}.jpg"
+        target_path = os.path.join(settings.STORAGE_DIR, filename)
+
+        success = await fetch_camera_frame(http_client, stream_url, target_path)
+        if not success:
+            continue
+
+        try:
+            detections, embeddings = await asyncio.to_thread(
+                _process_frame_sync, target_path
+            )
+            await monitoring.record_frame_analysis(
+                camera_id=camera_id,
+                project_id=project_id,
+                captured_at=captured_at,
+                image_path=target_path,
+                detections=detections,
+                embeddings=embeddings,
+                commit=True,
+            )
+            saved_count += 1
+        except Exception as exc:
+            await session.rollback()
+            await asyncio.to_thread(_remove_file_quietly, target_path)
+            logger.error("Ошибка обработки кадра камеры %s: %s", camera_id, exc)
+
+    return saved_count
+
+
 async def run_vision_task():
     logger.info("Vision worker запущен")
-    os.makedirs(settings.STORAGE_DIR, exist_ok=True)
+    await asyncio.to_thread(os.makedirs, settings.STORAGE_DIR, exist_ok=True)
 
     async with httpx.AsyncClient(follow_redirects=False) as http_client:
         while True:
@@ -108,42 +176,7 @@ async def run_vision_task():
 
             try:
                 async with AsyncSessionLocal() as session:
-                    stmt = (
-                        select(Project)
-                        .where(Project.status == "ACTIVE")
-                        .options(selectinload(Project.cameras))
-                    )
-                    projects = (await session.scalars(stmt)).all()
-                    now = datetime.now(timezone.utc)
-
-                    for project in projects:
-                        for camera in project.cameras:
-                            if not camera.is_active:
-                                continue
-
-                            filename = f"cam_{camera.id}_{int(now.timestamp())}.jpg"
-                            target_path = os.path.join(settings.STORAGE_DIR, filename)
-
-                            success = await fetch_camera_frame(http_client, camera.stream_url, target_path)
-                            if not success:
-                                continue
-
-                            detections, embeddings = await asyncio.to_thread(
-                                _process_frame_sync, target_path
-                            )
-
-                            session.add(CameraFrameAnalysis(
-                                camera_id=camera.id,
-                                project_id=project.id,
-                                captured_at=now,
-                                image_path=target_path,
-                                detection_result=detections,
-                                embeddings_data=embeddings,
-                                processed_at=now,
-                                is_saved_for_report=False,
-                            ))
-
-                    await session.commit()
+                    await capture_active_projects_once(http_client, session)
             except Exception as e:
                 logger.error("Ошибка в vision task: %s", e)
 

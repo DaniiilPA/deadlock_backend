@@ -1,31 +1,181 @@
 import asyncio
+from collections import Counter
 from datetime import datetime, timezone
 import logging
-from typing import Any
-import uuid
-import numpy as np
 from sqlalchemy import desc, select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.core.utils import ensure_utc
-from app.core.worker_config import get_worker_config
+from app.core.vision_analytics import (
+    FrameSnapshot,
+    ProjectWindowAnalysis,
+    analyze_project_window,
+)
+from app.core.worker_config import WorkerRuntimeConfig, get_worker_config
 from app.db.models import (
-    Alert,
     CameraFrameAnalysis,
-    CameraIntervalAnalytics,
     Project,
-    ProjectSchedule,
 )
 from app.db.session import AsyncSessionLocal
-from app.ml.model import compute_cosine_similarity
-from app.schemas import AlertTriggerRequest
 from app.services.alert_service import AlertService
+from app.services.monitoring_service import MonitoringService
 from app.services.schedule_service import ScheduleService
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] [ANALYTICS] %(message)s")
 logger = logging.getLogger("analytics")
 
-STATIC_EQUIPMENT_CLASSES = {"mobile_crane", "tower_crane"}
+
+async def process_project_analytics(
+    session: AsyncSession,
+    project: Project,
+    cfg: WorkerRuntimeConfig,
+    ml_class_to_code: dict[str, str],
+    now: datetime,
+    *,
+    alert_service: AlertService | None = None,
+    schedule_service: ScheduleService | None = None,
+    monitoring_service: MonitoringService | None = None,
+) -> ProjectWindowAnalysis | None:
+    """Analyze the latest frame window for one ACTIVE project, persist project-level
+    interval analytics (`camera_id=None`), and sync alert violations."""
+    alerts = alert_service or AlertService(session)
+    schedules_svc = schedule_service or ScheduleService(session)
+    monitoring = monitoring_service or MonitoringService(session)
+
+    # Always use the freshly synced schedules returned by ScheduleService
+    schedules_sorted = await schedules_svc.sync_stage_statuses(project.id, now=now)
+    current_stage = next(
+        (s for s in schedules_sorted if s.status in ("IN_PROGRESS", "DELAYED")),
+        None,
+    )
+    if not current_stage:
+        current_stage = next(
+            (s for s in schedules_sorted if s.status == "PLANNED"),
+            None,
+        )
+    if not current_stage:
+        return None
+
+    needed_limit = cfg.window_frames_count * max(len(project.cameras), 1)
+    frames_stmt = (
+        select(CameraFrameAnalysis)
+        .where(
+            CameraFrameAnalysis.project_id == project.id,
+            CameraFrameAnalysis.processed_at.is_not(None),
+        )
+        .order_by(desc(CameraFrameAnalysis.captured_at))
+        .limit(needed_limit)
+    )
+    frames = list(reversed((await session.scalars(frames_stmt)).all()))
+    if len(frames) < 2:
+        return None
+
+    # Require at least one camera with >= 2 frames so motion analysis does not emit bogus 0/0 on tick 1
+    cam_counts = Counter(f.camera_id for f in frames)
+    if not any(cnt >= 2 for cnt in cam_counts.values()):
+        return None
+
+    snapshots = [
+        FrameSnapshot(
+            frame_id=f.id,
+            camera_id=str(f.camera_id),
+            captured_at=f.captured_at,
+            detections=f.detection_result if isinstance(f.detection_result, list) else [],
+            embeddings=f.embeddings_data if isinstance(f.embeddings_data, list) else [],
+        )
+        for f in frames
+    ]
+
+    req_map = {
+        r.equipment_type: r.required_count
+        for r in current_stage.equipment_requirements
+    }
+
+    analysis = analyze_project_window(
+        project_id=project.id,
+        schedule_id=current_stage.id,
+        stage_status=current_stage.status,
+        stage_base_start=current_stage.base_start_date,
+        is_critical_path=bool(current_stage.is_critical_path),
+        required_equipment=req_map,
+        allowed_equipment=current_stage.allowed_equipment or [],
+        frames=snapshots,
+        now=now,
+        idle_pixel_threshold=cfg.idle_pixel_threshold,
+        reid_similarity_threshold=cfg.reid_similarity_threshold,
+        ml_class_to_code=ml_class_to_code,
+    )
+
+    await monitoring.record_project_interval_analytics(
+        project_id=project.id,
+        schedule_id=current_stage.id,
+        interval_start=frames[0].captured_at,
+        interval_end=frames[-1].captured_at,
+        active_equipment_count=analysis.total_active,
+        idle_equipment_count=analysis.total_idle,
+        required_equipment_count=analysis.total_required,
+        equipment_summary=analysis.equipment_summary,
+        compliance_status=analysis.compliance_status,
+        notes=analysis.notes,
+        commit=False,
+    )
+
+    # sync_violations commits both the interval analytics record and alert mutations atomically
+    await alerts.sync_violations(project.id, analysis.candidate_violations)
+    return analysis
+
+
+async def run_analytics_once(
+    session: AsyncSession,
+    cfg: WorkerRuntimeConfig,
+    now: datetime | None = None,
+) -> int:
+    """Process one analytics tick across all ACTIVE projects with per-project error isolation."""
+    tick_now = now or datetime.now(timezone.utc)
+    alert_service = AlertService(session)
+    schedule_service = ScheduleService(session)
+    monitoring_service = MonitoringService(session)
+    ml_class_to_code = await monitoring_service.get_ml_class_to_code_map()
+
+    # Load plain UUIDs up front so per-project rollback never expires an iterated ORM list
+    project_ids = list(
+        (
+            await session.scalars(
+                select(Project.id)
+                .where(Project.status == "ACTIVE")
+                .order_by(Project.id.asc())
+            )
+        ).all()
+    )
+
+    processed = 0
+    for project_id in project_ids:
+        try:
+            project = await session.scalar(
+                select(Project)
+                .where(Project.id == project_id, Project.status == "ACTIVE")
+                .options(selectinload(Project.cameras))
+            )
+            if project is None:
+                continue
+
+            result = await process_project_analytics(
+                session,
+                project,
+                cfg,
+                ml_class_to_code,
+                tick_now,
+                alert_service=alert_service,
+                schedule_service=schedule_service,
+                monitoring_service=monitoring_service,
+            )
+            if result is not None:
+                processed += 1
+        except Exception as exc:
+            await session.rollback()
+            logger.error("Ошибка аналитики проекта %s: %s", project_id, exc)
+
+    return processed
 
 
 async def run_analytics_task():
@@ -36,386 +186,8 @@ async def run_analytics_task():
 
         try:
             async with AsyncSessionLocal() as session:
-                alert_service = AlertService(session)
-                schedule_service = ScheduleService(session)
-                now = datetime.now(timezone.utc)
-
-                stmt = (
-                    select(Project)
-                    .where(Project.status == "ACTIVE")
-                    .options(
-                        selectinload(Project.schedules).selectinload(ProjectSchedule.equipment_requirements),
-                        selectinload(Project.cameras),
-                    )
-                )
-                projects = (await session.scalars(stmt)).all()
-
-                for project in projects:
-                    await schedule_service.sync_stage_statuses(project.id)
-
-                    schedules_sorted = sorted(project.schedules, key=lambda x: x.sequence_order)
-                    current_stage = next(
-                        (s for s in schedules_sorted if s.status in ("IN_PROGRESS", "DELAYED")),
-                        None,
-                    )
-                    if not current_stage:
-                        current_stage = next(
-                            (s for s in schedules_sorted if s.status == "PLANNED"),
-                            None,
-                        )
-                    if not current_stage:
-                        continue
-
-                    needed_limit = cfg.window_frames_count * max(len(project.cameras), 1)
-                    frames_stmt = (
-                        select(CameraFrameAnalysis)
-                        .where(
-                            CameraFrameAnalysis.project_id == project.id,
-                            CameraFrameAnalysis.processed_at.is_not(None),
-                        )
-                        .order_by(desc(CameraFrameAnalysis.captured_at))
-                        .limit(needed_limit)
-                    )
-                    frames = list(reversed((await session.scalars(frames_stmt)).all()))
-                    if len(frames) < 2:
-                        continue
-
-                    frames_by_cam: dict[uuid.UUID, list[CameraFrameAnalysis]] = {}
-                    for f in frames:
-                        frames_by_cam.setdefault(f.camera_id, []).append(f)
-
-                    idle_by_class: dict[str, int] = {}
-                    active_by_class: dict[str, int] = {}
-
-                    for cam_id, cam_frames in frames_by_cam.items():
-                        if len(cam_frames) < 2:
-                            continue
-
-                        first_dets = cam_frames[0].detection_result or []
-                        last_dets = cam_frames[-1].detection_result or []
-                        matched_last_indices = set()
-
-                        for d1 in first_dets:
-                            cls_name = d1.get("class", "unknown")
-                            b1 = d1.get("bbox", [0, 0, 0, 0])
-                            c1 = np.array([(b1[0] + b1[2]) / 2.0, (b1[1] + b1[3]) / 2.0])
-
-                            w1 = max(float(b1[2] - b1[0]), 1.0)
-                            h1 = max(float(b1[3] - b1[1]), 1.0)
-                            adaptive_threshold = max(5.0, 0.04 * min(w1, h1))
-
-                            max_dist_in_window = 0.0
-                            for mid_frame in cam_frames[1:]:
-                                mid_dets = mid_frame.detection_result or []
-                                for d_mid in mid_dets:
-                                    if d_mid.get("class") == cls_name:
-                                        b_mid = d_mid.get("bbox", [0, 0, 0, 0])
-                                        c_mid = np.array(
-                                            [(b_mid[0] + b_mid[2]) / 2.0, (b_mid[1] + b_mid[3]) / 2.0]
-                                        )
-                                        d_step = float(np.linalg.norm(c1 - c_mid))
-                                        if d_step > max_dist_in_window:
-                                            max_dist_in_window = d_step
-
-                            best_idx = None
-                            min_dist = float("inf")
-
-                            for idx2, d2 in enumerate(last_dets):
-                                if idx2 in matched_last_indices:
-                                    continue
-                                if d2.get("class") == cls_name:
-                                    b2 = d2.get("bbox", [0, 0, 0, 0])
-                                    c2 = np.array(
-                                        [(b2[0] + b2[2]) / 2.0, (b2[1] + b2[3]) / 2.0]
-                                    )
-                                    dist = float(np.linalg.norm(c1 - c2))
-                                    if dist < min_dist:
-                                        min_dist = dist
-                                        best_idx = idx2
-
-                            if best_idx is not None:
-                                matched_last_indices.add(best_idx)
-                                d2_matched = last_dets[best_idx]
-                                b2_matched = d2_matched.get("bbox", [0, 0, 0, 0])
-                                w2 = max(float(b2_matched[2] - b2_matched[0]), 1.0)
-                                h2 = max(float(b2_matched[3] - b2_matched[1]), 1.0)
-
-                                ar1 = w1 / h1
-                                ar2 = w2 / h2
-                                ar_diff = abs(ar1 - ar2) / ar1
-
-                                if cls_name in STATIC_EQUIPMENT_CLASSES:
-                                    active_by_class[cls_name] = (
-                                        active_by_class.get(cls_name, 0) + 1
-                                    )
-                                elif (
-                                    min_dist < adaptive_threshold
-                                    and max_dist_in_window < adaptive_threshold
-                                    and ar_diff < 0.05
-                                ):
-                                    idle_by_class[cls_name] = (
-                                        idle_by_class.get(cls_name, 0) + 1
-                                    )
-                                else:
-                                    active_by_class[cls_name] = (
-                                        active_by_class.get(cls_name, 0) + 1
-                                    )
-                            else:
-                                active_by_class[cls_name] = (
-                                    active_by_class.get(cls_name, 0) + 1
-                                )
-
-                    if active_by_class.get("excavator", 0) > 0:
-                        for truck_type in ("dump_truck", "truck"):
-                            idle_trucks = idle_by_class.pop(truck_type, 0)
-                            if idle_trucks > 0:
-                                active_by_class[truck_type] = (
-                                    active_by_class.get(truck_type, 0) + idle_trucks
-                                )
-
-                    total_idle = sum(idle_by_class.values())
-                    total_active = sum(active_by_class.values())
-
-                    latest_detections: list[dict[str, Any]] = []
-                    latest_vectors: list[list[float]] = []
-
-                    for cam_id, cam_frames in frames_by_cam.items():
-                        recent_frames = (
-                            cam_frames[-3:] if len(cam_frames) >= 3 else cam_frames
-                        )
-                        best_frame = max(
-                            recent_frames, key=lambda f: len(f.detection_result or [])
-                        )
-                        dets = best_frame.detection_result or []
-                        embs = best_frame.embeddings_data or []
-                        for idx, d in enumerate(dets):
-                            vec = embs[idx].get("vector") if idx < len(embs) else []
-                            det_dict = dict(d)
-                            det_dict["_cam_id"] = str(cam_id)
-                            latest_detections.append(det_dict)
-                            latest_vectors.append(vec)
-
-                    detected_unique_counts: dict[str, int] = {}
-                    merged_indices = set()
-
-                    for i in range(len(latest_detections)):
-                        if i in merged_indices:
-                            continue
-                        cls_name = latest_detections[i].get("class", "unknown")
-                        detected_unique_counts[cls_name] = (
-                            detected_unique_counts.get(cls_name, 0) + 1
-                        )
-                        merged_indices.add(i)
-
-                        for j in range(i + 1, len(latest_detections)):
-                            if j in merged_indices:
-                                continue
-                            if (
-                                latest_detections[j].get("class") == cls_name
-                                and latest_detections[j].get("_cam_id")
-                                != latest_detections[i].get("_cam_id")
-                            ):
-                                sim = compute_cosine_similarity(
-                                    latest_vectors[i], latest_vectors[j]
-                                )
-                                if sim >= cfg.reid_similarity_threshold:
-                                    merged_indices.add(j)
-
-                    for cam_frames_item in frames_by_cam.values():
-                        last_dets_item = cam_frames_item[-1].detection_result or []
-                        cam_class_counts: dict[str, int] = {}
-                        for d in last_dets_item:
-                            c_name = d.get("class", "unknown")
-                            cam_class_counts[c_name] = cam_class_counts.get(c_name, 0) + 1
-                        for c_name, c_cnt in cam_class_counts.items():
-                            detected_unique_counts[c_name] = max(
-                                detected_unique_counts.get(c_name, 0), c_cnt
-                            )
-
-                    total_unique = sum(detected_unique_counts.values())
-                    req_map = {
-                        r.equipment_type: r.required_count
-                        for r in current_stage.equipment_requirements
-                    }
-                    allowed_set = {
-                        x.split(":")[0] for x in (current_stage.allowed_equipment or [])
-                    }
-                    total_required = sum(req_map.values())
-
-                    missing_equipment: dict[str, dict] = {}
-                    for req_type, req_cnt in req_map.items():
-                        actual_cnt = detected_unique_counts.get(req_type, 0)
-                        if actual_cnt < req_cnt:
-                            missing_equipment[req_type] = {
-                                "required": req_cnt,
-                                "actual": actual_cnt,
-                                "missing": req_cnt - actual_cnt,
-                            }
-
-                    unauthorized_equipment = [
-                        det
-                        for det in detected_unique_counts.keys()
-                        if det not in req_map and det not in allowed_set
-                    ]
-
-                    surplus_equipment: dict[str, int] = {}
-                    for req_type, req_cnt in req_map.items():
-                        actual_cnt = detected_unique_counts.get(req_type, 0)
-                        if actual_cnt > req_cnt + 2:
-                            surplus_equipment[req_type] = actual_cnt - req_cnt
-
-                    stage_start = ensure_utc(current_stage.base_start_date)
-                    is_work_off_schedule = (
-                        current_stage.status == "PLANNED"
-                        and now < stage_start
-                        and total_active > 0
-                    )
-
-                    candidate_violations: list[AlertTriggerRequest] = []
-
-                    if is_work_off_schedule:
-                        candidate_violations.append(AlertTriggerRequest(
-                            project_id=project.id,
-                            schedule_id=current_stage.id,
-                            severity="RED",
-                            trigger_type="WORK_OFF_SCHEDULE",
-                            details={
-                                "message": (
-                                    f"Обнаружена работа техники ({total_active} ед.) "
-                                    f"до планового старта этапа "
-                                    f"(план: {stage_start.strftime('%d.%m.%Y')})"
-                                )
-                            },
-                        ))
-
-                    if missing_equipment and current_stage.is_critical_path:
-                        missing_text = ", ".join(
-                            f"{t} (не хватает {info['missing']} шт.)"
-                            for t, info in missing_equipment.items()
-                        )
-                        candidate_violations.append(AlertTriggerRequest(
-                            project_id=project.id,
-                            schedule_id=current_stage.id,
-                            severity="RED",
-                            trigger_type="EQUIPMENT_DEFICIT",
-                            trigger_frame_id=frames[-1].id,
-                            escalation_hours=12,
-                            details={
-                                "message": f"Критический дефицит техники: {missing_text}",
-                                "missing_equipment": missing_equipment,
-                                "is_critical_path": True,
-                            },
-                        ))
-                    elif missing_equipment:
-                        missing_text = ", ".join(
-                            f"{t} (не хватает {info['missing']} шт.)"
-                            for t, info in missing_equipment.items()
-                        )
-                        candidate_violations.append(AlertTriggerRequest(
-                            project_id=project.id,
-                            schedule_id=current_stage.id,
-                            severity="YELLOW",
-                            trigger_type="EQUIPMENT_DEFICIT",
-                            trigger_frame_id=frames[-1].id,
-                            escalation_hours=12,
-                            details={
-                                "message": f"Дефицит техники на этапе: {missing_text}",
-                                "missing_equipment": missing_equipment,
-                                "is_critical_path": False,
-                            },
-                        ))
-
-                    if total_idle > 0:
-                        idle_list_str = ", ".join(
-                            f"{cls_name} ({cnt} шт.)"
-                            for cls_name, cnt in idle_by_class.items()
-                        )
-                        candidate_violations.append(AlertTriggerRequest(
-                            project_id=project.id,
-                            schedule_id=current_stage.id,
-                            severity="YELLOW",
-                            trigger_type="EQUIPMENT_IDLE",
-                            trigger_frame_id=frames[-1].id,
-                            escalation_hours=24,
-                            details={
-                                "message": (
-                                    f"Зафиксирован технологический простой техники: "
-                                    f"{idle_list_str}"
-                                ),
-                                "idle_equipment": idle_by_class,
-                                "total_idle_count": total_idle,
-                            },
-                        ))
-
-                    if unauthorized_equipment:
-                        unauth_str = ", ".join(f"«{t}»" for t in unauthorized_equipment)
-                        candidate_violations.append(AlertTriggerRequest(
-                            project_id=project.id,
-                            schedule_id=current_stage.id,
-                            severity="YELLOW",
-                            trigger_type="EQUIPMENT_MISMATCH",
-                            trigger_frame_id=frames[-1].id,
-                            escalation_hours=8,
-                            details={
-                                "message": (
-                                    f"На объекте зафиксирована лишняя техника: {unauth_str}"
-                                ),
-                                "unauthorized_types": unauthorized_equipment,
-                            },
-                        ))
-
-                    if surplus_equipment:
-                        surplus_str = ", ".join(
-                            f"{t} (+{cnt} шт.)" for t, cnt in surplus_equipment.items()
-                        )
-                        candidate_violations.append(AlertTriggerRequest(
-                            project_id=project.id,
-                            schedule_id=current_stage.id,
-                            severity="YELLOW",
-                            trigger_type="EQUIPMENT_SURPLUS",
-                            details={
-                                "message": f"Избыток техники сверх норматива: {surplus_str}",
-                                "surplus_equipment": surplus_equipment,
-                            },
-                        ))
-                    has_red = any(v.severity == "RED" for v in candidate_violations)
-                    has_yellow = any(v.severity == "YELLOW" for v in candidate_violations)
-
-                    if has_red:
-                        interval_compliance = "VIOLATION"
-                    elif has_yellow:
-                        interval_compliance = "WARNING"
-                    else:
-                        interval_compliance = "NORMAL"
-
-                    session.add(CameraIntervalAnalytics(
-                        project_id=project.id,
-                        schedule_id=current_stage.id,
-                        camera_id=frames[-1].camera_id,
-                        interval_start=frames[0].captured_at,
-                        interval_end=frames[-1].captured_at,
-                        active_equipment_count=total_active,
-                        idle_equipment_count=total_idle,
-                        required_equipment_count=total_required,
-                        equipment_summary={
-                            "required": req_map,
-                            "allowed": list(allowed_set),
-                            "detected_unique": detected_unique_counts,
-                            "idle_breakdown": idle_by_class,
-                        },
-                        compliance_status=interval_compliance,
-                        notes=(
-                            f"Окно {len(frames)} кадров. "
-                            f"Уникальных: {total_unique}, простой: {total_idle}"
-                        ),
-                    ))
-
-                    await alert_service.sync_violations(
-                        project.id, candidate_violations
-                    )
-
-                await session.commit()
-                logger.info("Матрица окна обсчитана")
+                processed = await run_analytics_once(session, cfg)
+                logger.info("Матрица окна обсчитана (проектов: %d)", processed)
         except Exception as e:
             logger.error("Ошибка в analytics task: %s", e)
 

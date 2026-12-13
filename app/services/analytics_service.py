@@ -77,17 +77,17 @@ class AnalyticsService:
                 progress_status=progress_status,
             )
 
-        # Сводка по технике (читаем плоские поля последней интервальной записи от воркера)
-        latest_intervals = await self._repo.get_latest_intervals_per_camera(project_id)
-        active_sum = sum(i.active_equipment_count for i in latest_intervals)
-        idle_sum = sum(i.idle_equipment_count for i in latest_intervals)
+        # Сводка по технике (читаем последнюю проектную интервальную запись от воркера без умножения на число камер)
+        latest_interval = await self._repo.get_latest_project_interval(project_id)
+        active_sum = latest_interval.active_equipment_count if latest_interval else 0
+        idle_sum = latest_interval.idle_equipment_count if latest_interval else 0
 
         # План берем из требований текущего этапа, либо из сводки воркера
         req_count = 0
         if current_sched:
             req_count = sum(r.required_count for r in current_sched.equipment_requirements)
-        elif latest_intervals:
-            req_count = latest_intervals[0].required_equipment_count
+        elif latest_interval:
+            req_count = latest_interval.required_equipment_count
 
         equipment_realtime = LiveSummaryEquipment(
             required_total=req_count,

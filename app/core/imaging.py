@@ -33,11 +33,17 @@ def render_annotated_frame(
 
         for d in detections:
             bbox = d.get("bbox", [])
-            if len(bbox) != 4:
+            if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
                 continue
 
-            x1, y1, x2, y2 = [int(v) for v in bbox]
-            raw_cls = d.get("class", "").lower()
+            try:
+                x1, x2 = sorted((int(bbox[0]), int(bbox[2])))
+                y1, y2 = sorted((int(bbox[1]), int(bbox[3])))
+            except (TypeError, ValueError):
+                continue
+            raw_cls = str(d.get("class") or "").strip().lower()
+            if not raw_cls:
+                continue
 
             label_ru = class_name_map.get(raw_cls, raw_cls.capitalize())
             detected_labels.append(label_ru)
@@ -56,4 +62,4 @@ def render_annotated_frame(
         annotated.save(buffer, format="JPEG", quality=85)
         encoded = base64.b64encode(buffer.getvalue()).decode("utf-8")
 
-        return f"data:image/jpeg;base64,{encoded}", list(set(detected_labels))
+        return f"data:image/jpeg;base64,{encoded}", list(dict.fromkeys(detected_labels))

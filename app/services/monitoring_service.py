@@ -1,16 +1,53 @@
-import os
-import uuid
+import asyncio
 from datetime import datetime, timedelta, timezone
+import logging
+import os
+from typing import Any
+import uuid
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import DomainException, EntityNotFoundException, ProjectNotFoundException
 from app.core.imaging import image_file_to_base64, render_annotated_frame
 from app.core.url_safety import UnsafeStreamURLError, validate_camera_stream_url
-from app.db.models import Camera, CameraIntervalAnalytics, User
+from app.db.models import Camera, CameraFrameAnalysis, CameraIntervalAnalytics, User
 from app.repositories.dictionary_repo import DictionaryRepository
 from app.repositories.monitoring_repo import MonitoringRepository
 from app.repositories.project_repo import ProjectRepository
-from app.schemas.monitoring import CameraCreate, CameraUpdate
+from app.schemas.monitoring import CameraCreate, CameraUpdate, DetectionItem, EmbeddingItem
+
+logger = logging.getLogger("monitoring_service")
+
+
+def _render_snapshot_sync(
+    image_path: str,
+    detections: list[dict[str, Any]],
+    class_name_map: dict[str, str],
+) -> tuple[str | None, str | None, list[str]]:
+    if not image_path or not os.path.exists(image_path):
+        return None, None, []
+    try:
+        raw_b64 = image_file_to_base64(image_path)
+        annotated_b64, classes_ru = render_annotated_frame(
+            image_path, detections, class_name_map
+        )
+        return raw_b64, annotated_b64, classes_ru
+    except Exception as exc:
+        logger.warning("Failed to render snapshot for %s: %s", image_path, exc)
+        return None, None, []
+
+
+def _delete_files_sync(paths: list[str]) -> tuple[int, int]:
+    deleted_files = 0
+    missing_files = 0
+    for path in paths:
+        try:
+            os.remove(path)
+            deleted_files += 1
+        except FileNotFoundError:
+            missing_files += 1
+        except OSError as exc:
+            logger.warning("Failed to remove frame file %s: %s", path, exc)
+    return deleted_files, missing_files
 
 
 class MonitoringService:
@@ -92,20 +129,80 @@ class MonitoringService:
         await self._repo.delete_camera(camera)
         await self._session.commit()
 
+    async def record_frame_analysis(
+        self,
+        *,
+        camera_id: uuid.UUID,
+        project_id: uuid.UUID,
+        captured_at: datetime,
+        image_path: str,
+        detections: list[dict[str, Any]],
+        embeddings: list[dict[str, Any]],
+        commit: bool = True,
+    ) -> CameraFrameAnalysis:
+        validated_dets = [
+            DetectionItem.model_validate(d).model_dump(by_alias=True)
+            for d in detections
+        ]
+        validated_embs = [
+            EmbeddingItem.model_validate(e).model_dump()
+            for e in embeddings
+        ]
+        frame = CameraFrameAnalysis(
+            camera_id=camera_id,
+            project_id=project_id,
+            captured_at=captured_at,
+            image_path=image_path,
+            detection_result=validated_dets,
+            embeddings_data=validated_embs,
+            processed_at=captured_at,
+            is_saved_for_report=False,
+        )
+        self._repo.add(frame)
+        if commit:
+            await self._session.commit()
+        return frame
+
+    async def record_project_interval_analytics(
+        self,
+        *,
+        project_id: uuid.UUID,
+        schedule_id: uuid.UUID | None,
+        interval_start: datetime,
+        interval_end: datetime,
+        active_equipment_count: int,
+        idle_equipment_count: int,
+        required_equipment_count: int,
+        equipment_summary: dict[str, Any],
+        compliance_status: str,
+        notes: str | None = None,
+        commit: bool = True,
+    ) -> CameraIntervalAnalytics:
+        record = CameraIntervalAnalytics(
+            project_id=project_id,
+            schedule_id=schedule_id,
+            camera_id=None,
+            interval_start=interval_start,
+            interval_end=interval_end,
+            active_equipment_count=active_equipment_count,
+            idle_equipment_count=idle_equipment_count,
+            required_equipment_count=required_equipment_count,
+            equipment_summary=equipment_summary,
+            compliance_status=compliance_status,
+            notes=notes,
+        )
+        self._repo.add(record)
+        if commit:
+            await self._session.commit()
+        return record
+
     async def cleanup_old_frames(self, retention_minutes: int) -> dict:
         cutoff = datetime.now(timezone.utc) - timedelta(minutes=retention_minutes)
 
-        paths = await self._repo.delete_frames_before(cutoff)
+        paths = list(await self._repo.delete_frames_before(cutoff))
         await self._session.commit()
 
-        deleted_files = 0
-        missing_files = 0
-        for p in paths:
-            if os.path.exists(p):
-                os.remove(p)
-                deleted_files += 1
-            else:
-                missing_files += 1
+        deleted_files, missing_files = await asyncio.to_thread(_delete_files_sync, paths)
 
         return {
             "retention_minutes": retention_minutes,
@@ -128,11 +225,21 @@ class MonitoringService:
 
     async def _get_class_to_ru_name_map(self) -> dict[str, str]:
         eq_types = await self._dict_repo.get_equipment_types()
-        mapping = {}
+        mapping: dict[str, str] = {}
         for eq in eq_types:
             mapping[eq.code.lower()] = eq.name
             for ml_name in (eq.ml_class_names or []):
                 mapping[ml_name.lower()] = eq.name
+        return mapping
+
+    async def get_ml_class_to_code_map(self) -> dict[str, str]:
+        eq_types = await self._dict_repo.get_equipment_types()
+        mapping: dict[str, str] = {}
+        for eq in eq_types:
+            canonical = eq.code.lower()
+            mapping[canonical] = canonical
+            for ml_name in (eq.ml_class_names or []):
+                mapping[ml_name.lower()] = canonical
         return mapping
 
     async def get_project_cameras_snapshots(
@@ -148,26 +255,26 @@ class MonitoringService:
         latest_frames = await self._repo.get_latest_frames_for_all_cameras(project_id)
         frames_map = {f.camera_id: f for f in latest_frames}
 
-        result = []
+        result: list[dict[str, Any]] = []
         for cam in cameras:
             frame = frames_map.get(cam.id)
-            raw_b64 = None
-            annotated_b64 = None
-            captured_at = None
-            classes_ru = []
+            raw_b64: str | None = None
+            annotated_b64: str | None = None
+            captured_at: datetime | None = None
+            classes_ru: list[str] = []
             det_count = 0
 
-            if frame and frame.image_path and os.path.exists(frame.image_path):
-                captured_at = frame.captured_at
-                dets = frame.detection_result or []
-                det_count = len(dets)
-                try:
-                    raw_b64 = image_file_to_base64(frame.image_path)
-                    annotated_b64, classes_ru = render_annotated_frame(
-                        frame.image_path, dets, class_name_map
-                    )
-                except Exception:
-                    raw_b64, annotated_b64, classes_ru = None, None, []
+            if frame and frame.image_path:
+                dets = frame.detection_result if isinstance(frame.detection_result, list) else []
+                raw_b64, annotated_b64, classes_ru = await asyncio.to_thread(
+                    _render_snapshot_sync,
+                    frame.image_path,
+                    dets,
+                    class_name_map,
+                )
+                if raw_b64 is not None:
+                    captured_at = frame.captured_at
+                    det_count = len(dets)
 
             result.append({
                 "camera_id": cam.id,
