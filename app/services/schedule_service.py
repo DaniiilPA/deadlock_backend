@@ -1,6 +1,5 @@
 import uuid
 from datetime import datetime, timedelta, timezone
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import (
@@ -12,7 +11,6 @@ from app.core.exceptions import (
 from app.core.utils import ensure_utc
 from app.db.models import (
     AuditTrail,
-    Project,
     ProjectSchedule,
     StageEquipmentRequirement,
 )
@@ -173,13 +171,15 @@ class ScheduleService:
             await self._session.commit()
 
     async def sync_all_active_projects_stages(self) -> None:
-        stmt = select(Project.id).where(Project.status == "ACTIVE")
-        project_ids = (await self._session.scalars(stmt)).all()
+        project_ids = await self._repo.get_active_project_ids()
         for pid in project_ids:
             await self.sync_stage_statuses(pid)
 
     async def start_stage_manually(
-        self, project_id: uuid.UUID, schedule_id: uuid.UUID
+        self,
+        project_id: uuid.UUID,
+        schedule_id: uuid.UUID,
+        user_id: uuid.UUID | None = None,
     ) -> ProjectSchedule:
         target_schedule = await self._repo.get_schedule_by_id(schedule_id)
         if not target_schedule or target_schedule.project_id != project_id:
@@ -194,6 +194,7 @@ class ScheduleService:
                 s.actual_end_date = now
                 audit_prev = AuditTrail(
                     project_id=s.project_id,
+                    user_id=user_id,
                     action_type="STAGE_AUTO_COMPLETED_ON_NEXT_START",
                     new_values={
                         "schedule_id": str(s.id),
@@ -208,6 +209,7 @@ class ScheduleService:
 
         audit = AuditTrail(
             project_id=target_schedule.project_id,
+            user_id=user_id,
             action_type="STAGE_STARTED_MANUALLY",
             new_values={"schedule_id": str(target_schedule.id), "started_at": now.isoformat()},
         )
@@ -278,6 +280,13 @@ class ScheduleService:
         if not project:
             raise ProjectNotFoundException(project_id)
 
+        if project.schedule_status != "DRAFT":
+            raise InvalidProjectStatusException("График уже утвержден и не находится в статусе DRAFT")
+
+        schedules = await self._repo.get_schedules_by_project_id(project_id)
+        if not schedules:
+            raise InvalidProjectStatusException("Невозможно утвердить пустой график без этапов")
+
         project.schedule_status = "ACTIVE"
         project.status = "ACTIVE"
         await self._session.commit()
@@ -288,6 +297,7 @@ class ScheduleService:
         schedule_id: uuid.UUID,
         actual_end_date: datetime,
         foreman_comment: str,
+        user_id: uuid.UUID | None = None,
     ) -> ProjectSchedule:
         schedule = await self._repo.get_schedule_by_id(schedule_id)
         if not schedule or schedule.project_id != project_id:
@@ -298,6 +308,7 @@ class ScheduleService:
 
         audit = AuditTrail(
             project_id=schedule.project_id,
+            user_id=user_id,
             action_type="STAGE_COMPLETED_EARLY",
             new_values={
                 "schedule_id": str(schedule.id),
@@ -350,11 +361,7 @@ class ScheduleService:
             project = await self._repo.get_project_by_id(project_id)
             if project:
                 project.current_special_status = "NONE"
-                from app.db.models import Alert
-                stmt = select(Alert.severity).where(
-                    Alert.project_id == project_id, Alert.status == "OPEN"
-                )
-                severities = (await self._session.scalars(stmt)).all()
+                severities = await self._repo.get_open_alert_severities(project_id)
                 if "RED" in severities:
                     project.current_alert_level = "RED"
                 elif "YELLOW" in severities:

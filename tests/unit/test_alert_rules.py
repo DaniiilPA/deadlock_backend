@@ -123,3 +123,73 @@ def test_aggregate_summary_only_red_has_no_escalate_at():
     assert summary["severity"] == "RED"
     assert summary["trigger_type"] == "WORK_OFF_SCHEDULE"
     assert summary["escalate_at"] is None
+
+
+def test_reconcile_violations_preserves_unresolved_red_when_absent_from_new():
+    old = [
+        {
+            "type": "EQUIPMENT_DEFICIT",
+            "schedule_id": "sched-1",
+            "severity": "RED",
+            "created_at": "2026-01-01T08:00:00+00:00",
+            "yellow_escalated_at": "2026-01-01T10:00:00+00:00",
+            "frame_id": "frame-red",
+        },
+        {
+            "type": "EQUIPMENT_IDLE",
+            "schedule_id": "sched-1",
+            "severity": "YELLOW",
+            "created_at": "2026-01-01T09:00:00+00:00",
+            "yellow_escalated_at": None,
+            "frame_id": "frame-idle",
+        },
+    ]
+    new = [
+        {
+            "type": "EQUIPMENT_SURPLUS",
+            "schedule_id": "sched-1",
+            "severity": "YELLOW",
+            "created_at": "2026-01-01T12:00:00+00:00",
+            "frame_id": "frame-new",
+            "escalate_at": "2026-01-02T12:00:00+00:00",
+        }
+    ]
+
+    merged = reconcile_violations(old, new)
+    types = {v["type"] for v in merged}
+    # Old YELLOW idle disappears, new YELLOW surplus is added, unresolved RED deficit stays!
+    assert types == {"EQUIPMENT_SURPLUS", "EQUIPMENT_DEFICIT"}
+    summary = aggregate_summary(merged)
+    assert summary["severity"] == "RED"
+    assert summary["trigger_type"] == "EQUIPMENT_DEFICIT"
+
+
+def test_reconcile_violations_preserves_original_escalate_at_deadline():
+    old = [
+        {
+            "type": "EQUIPMENT_DEFICIT",
+            "schedule_id": "sched-1",
+            "severity": "YELLOW",
+            "created_at": "2026-01-01T08:00:00+00:00",
+            "escalate_at": "2026-01-02T08:00:00+00:00",
+            "yellow_escalated_at": None,
+            "frame_id": "frame-1",
+        }
+    ]
+    new = [
+        {
+            "type": "EQUIPMENT_DEFICIT",
+            "schedule_id": "sched-1",
+            "severity": "YELLOW",
+            "created_at": "2026-01-01T10:00:00+00:00",
+            "escalate_at": "2026-01-02T10:00:00+00:00",
+            "yellow_escalated_at": None,
+            "frame_id": "frame-2",
+        }
+    ]
+
+    merged = reconcile_violations(old, new)
+    assert len(merged) == 1
+    assert merged[0]["created_at"] == "2026-01-01T08:00:00+00:00"
+    assert merged[0]["escalate_at"] == "2026-01-02T08:00:00+00:00"
+    assert merged[0]["frame_id"] == "frame-2"

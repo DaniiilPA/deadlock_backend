@@ -43,6 +43,8 @@ from .monitoring import (
     CameraCreate,
     CameraUpdate,
     CameraResponse,
+    DetectionItem,
+    EmbeddingItem,
     IntervalAnalyticsResponse,
     CameraSnapshotResponse,
 )
@@ -106,6 +108,8 @@ __all__ = [
     "CameraCreate",
     "CameraUpdate",
     "CameraResponse",
+    "DetectionItem",
+    "EmbeddingItem",
     "IntervalAnalyticsResponse",
     "CameraSnapshotResponse",
     # alerts

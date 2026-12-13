@@ -46,8 +46,6 @@ class StageSyncItem(BaseModel):
     base_start_date: datetime
     base_end_date: datetime
     is_critical_path: bool = False
-    equipment_requirements: list[StageEquipmentRequirementItem] = []
-    is_critical_path: bool = False
     allowed_equipment: list[str] = []
     equipment_requirements: list[StageEquipmentRequirementItem] = []
 

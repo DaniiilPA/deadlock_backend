@@ -2,6 +2,7 @@ import csv
 from pathlib import Path
 
 from seed_db import (
+    EQUIPMENT_DATA,
     EQUIPMENT_MAP,
     PROJECT_TYPE_MAPPING,
     parse_allowed_equipment,
@@ -70,3 +71,17 @@ def test_stroyka_csv_integrity_and_known_codes():
             )
 
     assert seen_project_types == set(PROJECT_TYPE_MAPPING.keys())
+
+
+def test_seed_equipment_ml_class_names_have_no_collisions():
+    seen_ml_names: dict[str, str] = {}
+    for code, _name, ml_classes in EQUIPMENT_DATA:
+        for ml_name in ml_classes:
+            normalized = ml_name.lower()
+            assert normalized not in seen_ml_names, (
+                f"ML class '{normalized}' collides between '{seen_ml_names[normalized]}' and '{code}'"
+            )
+            seen_ml_names[normalized] = code
+
+    assert seen_ml_names["truck"] == "truck"
+    assert seen_ml_names["dump_truck"] == "dump_truck"

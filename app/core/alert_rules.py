@@ -20,8 +20,10 @@ def reconcile_violations(old: list[dict], new: list[dict]) -> list[dict]:
         (v.get("type"), v.get("schedule_id")): v for v in old
     }
     result: list[dict] = []
+    seen_keys: set[tuple] = set()
     for nv in new:
         key = (nv.get("type"), nv.get("schedule_id"))
+        seen_keys.add(key)
         prev = old_by_key.get(key)
         if prev is None:
             result.append(nv)
@@ -30,9 +32,20 @@ def reconcile_violations(old: list[dict], new: list[dict]) -> list[dict]:
         merged = dict(nv)
         merged["created_at"] = prev.get("created_at", nv.get("created_at"))
         merged["yellow_escalated_at"] = prev.get("yellow_escalated_at")
+        if prev.get("escalate_at") is not None:
+            merged["escalate_at"] = prev["escalate_at"]
         if prev.get("severity") == "RED":
             merged["severity"] = "RED"
+        if merged.get("severity") == "RED":
+            merged["escalate_at"] = None
         result.append(merged)
+
+    # Preserve unresolved RED violations until explicitly resolved by an engineer
+    for prev in old:
+        key = (prev.get("type"), prev.get("schedule_id"))
+        if key not in seen_keys and prev.get("severity") == "RED":
+            result.append(dict(prev))
+
     return result
 
 

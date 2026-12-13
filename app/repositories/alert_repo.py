@@ -7,7 +7,6 @@ from sqlalchemy.orm import joinedload, selectinload
 
 from app.db.models import (
     Alert,
-    AlertResolution,
     OrangeStatusReport,
     Project,
     SpecialStatusWindow,
@@ -19,7 +18,9 @@ class AlertRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def get_alert_by_id(self, alert_id: uuid.UUID) -> Alert | None:
+    async def get_alert_by_id(
+        self, alert_id: uuid.UUID, *, for_update: bool = False
+    ) -> Alert | None:
         query = (
             select(Alert)
             .where(Alert.id == alert_id)
@@ -30,6 +31,8 @@ class AlertRepository:
                 joinedload(Alert.project),
             )
         )
+        if for_update:
+            query = query.with_for_update(of=Alert)
         return await self._session.scalar(query)
 
     async def get_open_alert_by_trigger(
@@ -114,7 +117,12 @@ class AlertRepository:
         query = select(SystemSetting).where(SystemSetting.project_id == project_id)
         return await self._session.scalar(query)
 
-    async def get_project_by_id(self, project_id: uuid.UUID) -> Project | None:
+    async def get_project_by_id(
+        self, project_id: uuid.UUID, *, for_update: bool = False
+    ) -> Project | None:
+        if for_update:
+            query = select(Project).where(Project.id == project_id).with_for_update()
+            return await self._session.scalar(query)
         return await self._session.get(Project, project_id)
 
     async def get_special_window_by_id(
@@ -148,6 +156,14 @@ class AlertRepository:
             )
         )
         return (await self._session.scalars(query)).unique().all()
+
+    async def get_orange_report_by_window_id(
+        self, window_id: uuid.UUID
+    ) -> OrangeStatusReport | None:
+        query = select(OrangeStatusReport).where(
+            OrangeStatusReport.special_status_window_id == window_id
+        )
+        return await self._session.scalar(query)
 
     async def list_orange_reports(
         self, project_id: uuid.UUID

@@ -2,7 +2,9 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.alert_rules import (
     aggregate_summary,
@@ -13,6 +15,7 @@ from app.core.exceptions import (
     EntityNotFoundException,
     ProjectNotFoundException,
 )
+from app.core.utils import ensure_utc
 from app.db.models import (
     Alert,
     AlertResolution,
@@ -116,8 +119,8 @@ class AlertService:
         project_id: uuid.UUID,
         requests: list[AlertTriggerRequest],
     ) -> Alert | None:
-
-        project = await self._repo.get_project_by_id(project_id)
+        # Lock project row to serialize open-alert mutations and protect uq_open_alert_per_project
+        project = await self._repo.get_project_by_id(project_id, for_update=True)
         if not project:
             raise ProjectNotFoundException(project_id)
 
@@ -129,7 +132,17 @@ class AlertService:
             if current and current.severity == "YELLOW":
                 current.status = "RESOLVED"
                 current.resolved_at = now
-                await self._recalculate_project_alert_level(project)
+                await self._recalculate_project_alert_level(
+                    project, exclude_alert_id=current.id
+                )
+            elif current and current.severity == "RED":
+                old_violations = [dict(v) for v in (current.details or {}).get("violations", [])]
+                kept_red = reconcile_violations(old_violations, [])
+                if kept_red:
+                    summary = aggregate_summary(kept_red)
+                    current.details = {**(current.details or {}), "violations": kept_red}
+                    flag_modified(current, "details")
+                    self._apply_summary_to_alert(current, summary)
             await self._session.commit()
             return current
 
@@ -163,11 +176,12 @@ class AlertService:
             await self._session.commit()
             return alert
 
-        old_violations = list((current.details or {}).get("violations", []))
+        old_violations = [dict(v) for v in (current.details or {}).get("violations", [])]
         merged = reconcile_violations(old_violations, new_violations)
         summary = aggregate_summary(merged)
 
         current.details = {**(current.details or {}), "violations": merged}
+        flag_modified(current, "details")
         self._apply_summary_to_alert(current, summary)
 
         if project.current_special_status not in ("PURPLE", "ORANGE"):
@@ -179,11 +193,19 @@ class AlertService:
 
     async def check_and_escalate_alerts(self) -> list[uuid.UUID]:
         now = datetime.now(timezone.utc)
-        alerts_to_check = await self._repo.get_alerts_ready_to_escalate(now)
+        candidates = await self._repo.get_alerts_ready_to_escalate(now)
         escalated_ids: list[uuid.UUID] = []
 
-        for alert in alerts_to_check:
-            violations = list((alert.details or {}).get("violations", []))
+        for candidate in candidates:
+            # Enforce consistent lock order Project -> Alert to prevent AB-BA deadlocks and lost updates
+            project = await self._repo.get_project_by_id(
+                candidate.project_id, for_update=True
+            )
+            alert = await self._repo.get_alert_by_id(candidate.id, for_update=True)
+            if not alert or alert.status != "OPEN":
+                continue
+
+            violations = [dict(v) for v in (alert.details or {}).get("violations", [])]
             if not violations:
                 continue
 
@@ -195,6 +217,7 @@ class AlertService:
                 if esc_at is None or esc_at > now:
                     continue
                 v["severity"] = "RED"
+                v["escalate_at"] = None
                 v["yellow_escalated_at"] = now.isoformat()
                 changed = True
 
@@ -203,10 +226,10 @@ class AlertService:
 
             summary = aggregate_summary(violations)
             alert.details = {**(alert.details or {}), "violations": violations}
+            flag_modified(alert, "details")
             self._apply_summary_to_alert(alert, summary)
             alert.yellow_escalated_to_red_at = now
 
-            project = alert.project
             if project and project.current_special_status not in ("PURPLE", "ORANGE"):
                 project.current_alert_level = "RED"
 
@@ -235,18 +258,34 @@ class AlertService:
         current_user: User,
         data: AlertResolveRequest,
     ) -> Alert:
-        alert = await self._repo.get_alert_by_id(alert_id)
-        if not alert:
+        initial = await self._repo.get_alert_by_id(alert_id)
+        if not initial:
             raise EntityNotFoundException("Алерт не найден")
 
-        await self._check_engineer_permission(alert.project_id, current_user)
+        await self._check_engineer_permission(initial.project_id, current_user)
+
+        # Enforce consistent lock order Project -> Alert to prevent AB-BA deadlocks with sync_violations
+        project = await self._repo.get_project_by_id(initial.project_id, for_update=True)
+        if not project:
+            raise ProjectNotFoundException(initial.project_id)
+
+        alert = await self._repo.get_alert_by_id(alert_id, for_update=True)
+        if not alert:
+            raise EntityNotFoundException("Алерт не найден")
 
         if alert.status != "OPEN":
             raise DomainException("Алерт уже закрыт")
 
-        project = alert.project or await self._repo.get_project_by_id(alert.project_id)
-        if not project:
-            raise ProjectNotFoundException(alert.project_id)
+        if data.action_taken not in ("FALSE_ALARM", "PURPLE_STATUS", "ORANGE_STATUS"):
+            raise DomainException(
+                f"Недопустимое действие обработки алерта: {data.action_taken}",
+                status_code=400,
+            )
+
+        if data.action_taken in ("PURPLE_STATUS", "ORANGE_STATUS") and not data.target_deadline:
+            raise DomainException(
+                "Для специального статуса необходимо указать дедлайн (target_deadline)"
+            )
 
         now = datetime.now(timezone.utc)
 
@@ -275,11 +314,6 @@ class AlertService:
             await self._recalculate_project_alert_level(project, exclude_alert_id=alert.id)
 
         elif data.action_taken in ("PURPLE_STATUS", "ORANGE_STATUS"):
-            if not data.target_deadline:
-                raise DomainException(
-                    "Для специального статуса необходимо указать дедлайн (target_deadline)"
-                )
-
             old_window = await self._repo.get_active_special_window(project.id)
             if old_window:
                 old_window.actual_end_time = now
@@ -295,7 +329,7 @@ class AlertService:
                 type=status_type,
                 created_by_user_id=current_user.id,
                 start_time=now,
-                target_deadline=data.target_deadline,
+                target_deadline=ensure_utc(data.target_deadline),
                 reason_comment=data.engineer_comment,
                 close_comment=None,
             )
@@ -368,6 +402,14 @@ class AlertService:
         if window.type != "ORANGE":
             raise DomainException("Отчет разбора составляется только для оранжевого статуса")
 
+        existing_report = await self._repo.get_orange_report_by_window_id(window.id)
+        if existing_report is not None:
+            raise DomainException(
+                message="Отчет разбора для данного окна оранжевого статуса уже существует",
+                code="ORANGE_REPORT_ALREADY_EXISTS",
+                status_code=409,
+            )
+
         report = OrangeStatusReport(
             special_status_window_id=window.id,
             is_plan_caught_up=is_plan_caught_up,
@@ -376,6 +418,15 @@ class AlertService:
             summary_meta=summary_meta,
         )
         self._repo.add(report)
+        try:
+            await self._session.flush()
+        except IntegrityError as exc:
+            await self._session.rollback()
+            raise DomainException(
+                message="Отчет разбора для данного окна оранжевого статуса уже существует",
+                code="ORANGE_REPORT_ALREADY_EXISTS",
+                status_code=409,
+            ) from exc
 
         audit = AuditTrail(
             project_id=window.project_id,
@@ -442,7 +493,9 @@ class AlertService:
     async def get_current_special_status(
         self, project_id: uuid.UUID
     ) -> SpecialStatusWindow | None:
-        await self._repo.get_project_by_id(project_id)
+        project = await self._repo.get_project_by_id(project_id)
+        if not project:
+            raise ProjectNotFoundException(project_id)
         return await self._repo.get_active_special_window(project_id)
 
     async def list_orange_reports(

@@ -1,7 +1,6 @@
 import uuid
 from typing import Sequence
 from sqlalchemy import (
-    and_,
     case,
     cast,
     func,
@@ -65,48 +64,57 @@ class ProjectRepository:
             .scalar_subquery()
         )
 
-        total_duration = func.sum(
-            func.extract("epoch", ProjectSchedule.base_end_date)
-            - func.extract("epoch", ProjectSchedule.base_start_date)
+        first_active_stage_id_subq = (
+            select(ProjectSchedule.id)
+            .where(
+                ProjectSchedule.project_id == Project.id,
+                ProjectSchedule.status.in_(["IN_PROGRESS", "DELAYED"]),
+                func.now() > ProjectSchedule.base_start_date,
+                ProjectSchedule.base_end_date > ProjectSchedule.base_start_date,
+            )
+            .order_by(ProjectSchedule.sequence_order.asc(), ProjectSchedule.id.asc())
+            .limit(1)
+            .correlate(Project)
+            .scalar_subquery()
         )
+
+        stage_duration_expr = func.greatest(
+            func.extract("epoch", ProjectSchedule.base_end_date)
+            - func.extract("epoch", ProjectSchedule.base_start_date),
+            0.0,
+        )
+        total_duration = func.sum(stage_duration_expr)
         completed_duration = func.sum(
             case(
                 (
                     ProjectSchedule.status == "COMPLETED",
-                    func.extract("epoch", ProjectSchedule.base_end_date)
-                    - func.extract("epoch", ProjectSchedule.base_start_date),
+                    stage_duration_expr,
                 ),
                 (
-                    and_(
-                        ProjectSchedule.status.in_(["IN_PROGRESS", "DELAYED"]),
-                        func.now() > ProjectSchedule.base_start_date,
-                    ),
-                    func.least(
-                        func.extract("epoch", func.now())
-                        - func.extract("epoch", ProjectSchedule.base_start_date),
-                        (
-                            func.extract("epoch", ProjectSchedule.base_end_date)
-                            - func.extract("epoch", ProjectSchedule.base_start_date)
-                        )
-                        * 0.95,
+                    ProjectSchedule.id == first_active_stage_id_subq,
+                    func.greatest(
+                        func.least(
+                            func.extract("epoch", func.now())
+                            - func.extract("epoch", ProjectSchedule.base_start_date),
+                            stage_duration_expr * 0.95,
+                        ),
+                        0.0,
                     ),
                 ),
                 else_=0.0,
             )
         )
 
+        raw_progress = func.coalesce(
+            (func.coalesce(completed_duration, 0.0) * 100.0)
+            / func.nullif(total_duration, 0.0),
+            0.0,
+        )
         progress_subq = (
             select(
-                func.coalesce(
-                    func.round(
-                        cast(
-                            (func.coalesce(completed_duration, 0.0) * 100.0)
-                            / func.nullif(total_duration, 0.0),
-                            Numeric,
-                        ),
-                        1,
-                    ),
-                    0.0,
+                func.round(
+                    cast(func.least(raw_progress, 100.0), Numeric),
+                    1,
                 )
             )
             .where(ProjectSchedule.project_id == Project.id)

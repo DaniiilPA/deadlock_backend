@@ -141,6 +141,7 @@ class ProjectService:
             project.address = data.address
 
         await self._session.commit()
+        await self._session.refresh(project)
         return project
 
     async def get_team(self, project_id: uuid.UUID) -> list[ProjectAssignment]:

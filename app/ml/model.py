@@ -4,6 +4,8 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
+from app.schemas.monitoring import DetectionItem, EmbeddingItem
+
 logger = logging.getLogger("ml_model")
 
 try:
@@ -106,16 +108,17 @@ class ModelPipeline:
                 crop = image.crop((xyxy[0], xyxy[1], xyxy[2], xyxy[3]))
                 vector = self.extract_embedding(crop)
 
-                detections.append({
-                    "idx": idx,
-                    "class": cls_name,
-                    "confidence": round(conf, 2),
-                    "bbox": xyxy,
-                })
-                embeddings.append({
-                    "idx": idx,
-                    "vector": vector,
-                })
+                detections.append(
+                    DetectionItem(
+                        idx=idx,
+                        class_name=cls_name,
+                        confidence=round(conf, 2),
+                        bbox=xyxy,
+                    ).model_dump(by_alias=True)
+                )
+                embeddings.append(
+                    EmbeddingItem(idx=idx, vector=vector).model_dump()
+                )
 
             return detections, embeddings
 
@@ -129,16 +132,17 @@ class ModelPipeline:
         for idx, (cls_name, conf, bbox) in enumerate(mock_objects):
             crop = image.crop((bbox[0], bbox[1], bbox[2], bbox[3]))
             vector = self.extract_embedding(crop)
-            detections.append({
-                "idx": idx,
-                "class": cls_name,
-                "confidence": conf,
-                "bbox": bbox,
-            })
-            embeddings.append({
-                "idx": idx,
-                "vector": vector,
-            })
+            detections.append(
+                DetectionItem(
+                    idx=idx,
+                    class_name=cls_name,
+                    confidence=conf,
+                    bbox=bbox,
+                ).model_dump(by_alias=True)
+            )
+            embeddings.append(
+                EmbeddingItem(idx=idx, vector=vector).model_dump()
+            )
 
         return detections, embeddings
 

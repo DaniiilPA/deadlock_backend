@@ -1,9 +1,27 @@
 import uuid
 from datetime import datetime
 from typing import Any
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.core.url_safety import validate_camera_stream_url
+
+
+class DetectionItem(BaseModel):
+    """Canonical contract for a single YOLO detection written to CameraFrameAnalysis.detection_result."""
+
+    idx: int = Field(..., ge=0)
+    class_name: str = Field(..., alias="class", min_length=1)
+    confidence: float = Field(..., ge=0.0, le=1.0)
+    bbox: list[int] = Field(..., min_length=4, max_length=4)
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class EmbeddingItem(BaseModel):
+    """Canonical contract for a single ReID embedding written to CameraFrameAnalysis.embeddings_data."""
+
+    idx: int = Field(..., ge=0)
+    vector: list[float] = Field(..., min_length=1)
 
 
 class CameraCreate(BaseModel):

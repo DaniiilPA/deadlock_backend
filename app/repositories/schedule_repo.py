@@ -4,12 +4,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.db.models import (
+    Alert,
     Project,
     ProjectSchedule,
     StageEquipmentRequirement,
     StageTemplate,
     SpecialStatusWindow,
-    AuditTrail
 )
 
 
@@ -19,6 +19,17 @@ class ScheduleRepository:
 
     async def get_project_by_id(self, project_id: uuid.UUID) -> Project | None:
         return await self._session.get(Project, project_id)
+
+    async def get_active_project_ids(self) -> list[uuid.UUID]:
+        stmt = select(Project.id).where(Project.status == "ACTIVE")
+        return list((await self._session.scalars(stmt)).all())
+
+    async def get_open_alert_severities(self, project_id: uuid.UUID) -> list[str]:
+        stmt = select(Alert.severity).where(
+            Alert.project_id == project_id,
+            Alert.status == "OPEN",
+        )
+        return list((await self._session.scalars(stmt)).all())
 
     async def get_templates_by_type_id(self, type_id: uuid.UUID) -> list[StageTemplate]:
         query = (
