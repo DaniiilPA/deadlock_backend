@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.exceptions import EntityNotFoundException
+from app.core.utils import ensure_utc
 from app.core.security import (
     EmailAlreadyExistsException,
     InvalidCredentialsException,
@@ -159,6 +160,14 @@ class AuthService:
     async def revoke_all_sessions(self, user_id: uuid.UUID) -> None:
         await self._token_repo.delete_all_by_user_id(user_id)
         await self._session.commit()
+
+    async def cleanup_stale_refresh_tokens(
+        self, *, now: datetime | None = None
+    ) -> int:
+        current_time = ensure_utc(now) or datetime.now(timezone.utc)
+        deleted = await self._token_repo.delete_expired_or_deactivated(current_time)
+        await self._session.commit()
+        return deleted
 
     async def get_user_by_id(self, user_id: uuid.UUID) -> User:
         user = await self._user_repo.get_active_by_id(user_id)

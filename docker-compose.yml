@@ -54,7 +54,6 @@ services:
       - PYTHONPATH=/app
       - DATABASE_URL=postgresql+asyncpg://postgres:postgrespassword@postgres:5432/app_db
       - ALLOWED_INTERNAL_CAMERA_HOSTS=["mock_camera"]
-      - DEMO_MODE=true
     depends_on:
       postgres:
         condition: service_healthy
@@ -65,13 +64,13 @@ services:
   mock_camera:
     build:
       context: .
-      dockerfile: Dockerfile
+      dockerfile: Dockerfile.mock
     container_name: auth_mock_camera
     restart: unless-stopped
     ports:
       - "8081:8081"
     volumes:
-      - .:/app
+      - ./MockServer:/app/MockServer
     command: uvicorn MockServer.server:app --host 0.0.0.0 --port 8081 --reload
 
 volumes:

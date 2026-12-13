@@ -40,7 +40,7 @@ class AlertService:
         self._session = session
         self._repo = alert_repo or AlertRepository(session)
         self._project_repo = project_repo or ProjectRepository(session)
-        
+
     @staticmethod
     def _parse_uuid_safe(value):
         if not value:
@@ -85,7 +85,7 @@ class AlertService:
         alert.trigger_type = summary["trigger_type"]
         alert.schedule_id = self._parse_uuid_safe(summary.get("schedule_id"))
         alert.trigger_frame_id = self._parse_uuid_safe(summary.get("frame_id"))
-        alert.escalate_at = self._parse_dt_safe(summary.get("escalate_at"))    
+        alert.escalate_at = self._parse_dt_safe(summary.get("escalate_at"))
 
     async def _check_engineer_permission(self, project_id: uuid.UUID, user: User) -> None:
         if "admin" in user.roles:
@@ -502,7 +502,7 @@ class AlertService:
         self, project_id: uuid.UUID
     ) -> list[OrangeStatusReport]:
         return list(await self._repo.list_orange_reports(project_id))
-    
+
     async def check_and_expire_special_statuses(self) -> list[uuid.UUID]:
         now = datetime.now(timezone.utc)
         expired_windows = await self._repo.get_expired_special_windows(now)

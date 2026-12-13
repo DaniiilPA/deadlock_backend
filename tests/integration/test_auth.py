@@ -221,3 +221,60 @@ async def test_register_handles_concurrent_integrity_error_as_409(
         )
     assert exc_info.value.status_code == 409
     assert exc_info.value.code == "EMAIL_ALREADY_EXISTS"
+
+
+@pytest.mark.integration
+async def test_cleanup_stale_refresh_tokens_deletes_expired_and_deactivated_only(
+    db_session, make_user
+):
+    from datetime import datetime, timedelta, timezone
+    from sqlalchemy import select
+    from app.db.models import RefreshToken
+    from app.services.auth_service import AuthService
+
+    now = datetime.now(timezone.utc)
+    active_user = await make_user(email="active.tok@example.com", roles=["user"])
+    deleted_user = await make_user(
+        email="deleted.tok@example.com",
+        roles=["user"],
+        deleted_at=now - timedelta(days=1),
+    )
+
+    valid_token = RefreshToken(
+        user_id=active_user.id,
+        token_hash="hash_valid_active_token",
+        expires_at=now + timedelta(days=7),
+    )
+    expired_token = RefreshToken(
+        user_id=active_user.id,
+        token_hash="hash_expired_active_token",
+        expires_at=now - timedelta(minutes=5),
+    )
+    deactivated_user_token = RefreshToken(
+        user_id=deleted_user.id,
+        token_hash="hash_future_deleted_user_token",
+        expires_at=now + timedelta(days=7),
+    )
+    db_session.add_all([valid_token, expired_token, deactivated_user_token])
+    await db_session.flush()
+
+    deleted_count = await AuthService(db_session).cleanup_stale_refresh_tokens(now=now)
+    assert deleted_count >= 2
+
+    remaining_hashes = set(
+        (
+            await db_session.scalars(
+                select(RefreshToken.token_hash).where(
+                    RefreshToken.token_hash.in_(
+                        [
+                            "hash_valid_active_token",
+                            "hash_expired_active_token",
+                            "hash_future_deleted_user_token",
+                        ]
+                    )
+                )
+            )
+        ).all()
+    )
+    assert remaining_hashes == {"hash_valid_active_token"}
+

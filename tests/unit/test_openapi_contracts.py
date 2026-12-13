@@ -81,7 +81,7 @@ REMOVED_LEGACY_ENDPOINTS: set[tuple[str, str]] = {
 
 
 def _collect_openapi_operations() -> set[tuple[str, str]]:
-    app_instance = create_app(enable_scheduler=False, check_db_on_startup=False)
+    app_instance = create_app(check_db_on_startup=False)
     schema = app_instance.openapi()
     ops: set[tuple[str, str]] = set()
     for path, methods in schema["paths"].items():

@@ -43,7 +43,7 @@ class ModelPipeline:
                 base_model.classifier = torch.nn.Identity()
                 base_model.eval()
                 self.reid_model = base_model.to(self.device)
-                
+
                 self.transform = transforms.Compose([
                     transforms.Resize((224, 224)),
                     transforms.ToTensor(),
@@ -76,7 +76,7 @@ class ModelPipeline:
         """
         Главный метод инференса:
         Вход: путь к файлу картинки (jpg/png)
-        Выход: 
+        Выход:
           - detection_result: список словарей с боксами и классами
           - embeddings_data: список словарей с векторами признаков
         """

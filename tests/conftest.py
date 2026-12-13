@@ -108,7 +108,7 @@ def test_app(db_session: "AsyncSession", tmp_path: Path, monkeypatch: pytest.Mon
     from app.main import create_app
 
     monkeypatch.setattr(settings, "STORAGE_DIR", str(tmp_path / "storage"))
-    application = create_app(enable_scheduler=False, check_db_on_startup=False)
+    application = create_app(check_db_on_startup=False)
 
     async def _override_get_db() -> AsyncGenerator["AsyncSession", None]:
         yield db_session

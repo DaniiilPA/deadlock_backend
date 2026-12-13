@@ -41,19 +41,21 @@ def test_jwt_access_token_roundtrip():
     assert payload["type"] == "access"
 
 
-async def test_create_app_factory_without_scheduler(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+async def test_create_app_factory_does_not_start_scheduler(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     # Import before patching STORAGE_DIR so module-level singleton `app` is not bound to tmp_path
     import app.main as main_module
+    import app.tasks.scheduler as scheduler_module
 
     monkeypatch.setattr(settings, "STORAGE_DIR", str(tmp_path / "storage"))
-    app_instance = main_module.create_app(enable_scheduler=False, check_db_on_startup=False)
+    app_instance = main_module.create_app(check_db_on_startup=False)
     openapi_paths = set(app_instance.openapi()["paths"].keys())
     assert "/api/v1/auth/login" in openapi_paths
     assert "/api/v1/projects" in openapi_paths
+    assert "/health" in openapi_paths
 
     with (
-        patch.object(main_module, "start_scheduler") as mock_start,
-        patch.object(main_module, "stop_scheduler") as mock_stop,
+        patch.object(scheduler_module, "start_scheduler") as mock_start,
+        patch.object(scheduler_module, "stop_scheduler") as mock_stop,
         patch.object(main_module, "engine") as mock_engine,
     ):
         async with app_instance.router.lifespan_context(app_instance):
@@ -63,6 +65,57 @@ async def test_create_app_factory_without_scheduler(tmp_path: Path, monkeypatch:
         mock_stop.assert_not_called()
         mock_engine.begin.assert_not_called()
         mock_engine.dispose.assert_not_called()
+
+
+async def test_worker_pipeline_starts_and_stops_scheduler_even_on_error():
+    from unittest.mock import AsyncMock
+    import app.tasks.pipeline as pipeline_module
+
+    async def _ok_task():
+        return None
+
+    async def _failing_task():
+        raise RuntimeError("boom")
+
+    mock_engine = AsyncMock()
+
+    with (
+        patch.object(pipeline_module, "start_scheduler") as mock_start,
+        patch.object(pipeline_module, "stop_scheduler") as mock_stop,
+        patch.object(pipeline_module, "engine", mock_engine),
+        patch.object(pipeline_module, "run_vision_task", _ok_task),
+        patch.object(pipeline_module, "run_analytics_task", _failing_task),
+    ):
+        with pytest.raises(RuntimeError, match="boom"):
+            await pipeline_module.main()
+
+        mock_start.assert_called_once()
+        mock_stop.assert_called_once()
+        mock_engine.dispose.assert_awaited_once()
+
+
+def test_scheduler_registers_all_background_jobs():
+    import app.tasks.scheduler as scheduler_module
+
+    added_ids: list[str] = []
+
+    with (
+        patch.object(
+            scheduler_module.scheduler,
+            "add_job",
+            side_effect=lambda *args, **kwargs: added_ids.append(kwargs["id"]),
+        ),
+        patch.object(scheduler_module.scheduler, "start") as mock_start,
+    ):
+        scheduler_module.start_scheduler()
+
+    mock_start.assert_called_once()
+    assert set(added_ids) == {
+        "check_escalations",
+        "sync_stages",
+        "cleanup_frames",
+        "cleanup_refresh_tokens",
+    }
 
 
 def test_vision_module_does_not_instantiate_ml_pipeline_on_import():

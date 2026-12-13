@@ -106,7 +106,7 @@ def hash_token(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
 
-# Cookies 
+# Cookies
 def set_refresh_cookie(response: Response, raw_token: str) -> None:
     response.set_cookie(
         key=settings.COOKIE_NAME,

@@ -25,7 +25,7 @@ class UserRepository:
 
     def add(self, user: User) -> None:
         self._session.add(user)
-    
+
     async def list_all_active(self) -> Sequence[User]:
         stmt = select(User).where(User.deleted_at.is_(None)).order_by(User.created_at.desc())
         return (await self._session.scalars(stmt)).all()

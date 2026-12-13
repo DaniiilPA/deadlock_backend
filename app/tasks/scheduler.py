@@ -3,6 +3,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from app.db.session import AsyncSessionLocal
 from app.services.alert_service import AlertService
+from app.services.auth_service import AuthService
 from app.services.monitoring_service import MonitoringService
 from app.services.schedule_service import ScheduleService
 
@@ -54,6 +55,20 @@ async def cleanup_frames_job() -> None:
             logger.error("Ошибка cleanup_frames_job: %s", e)
 
 
+async def cleanup_refresh_tokens_job() -> None:
+    async with AsyncSessionLocal() as session:
+        try:
+            auth_service = AuthService(session)
+            deleted_count = await auth_service.cleanup_stale_refresh_tokens()
+            if deleted_count > 0:
+                logger.info(
+                    "Cleanup refresh_tokens: удалено %d устаревших/неактивных токенов",
+                    deleted_count,
+                )
+        except Exception as e:
+            logger.error("Ошибка cleanup_refresh_tokens_job: %s", e)
+
+
 def start_scheduler() -> None:
     scheduler.add_job(
         check_escalations_job,
@@ -76,11 +91,21 @@ def start_scheduler() -> None:
         id="cleanup_frames",
         replace_existing=True,
     )
-    scheduler.start()
-    logger.info("Background scheduler started (escalations: 60s, stages: 5m)")
+    scheduler.add_job(
+        cleanup_refresh_tokens_job,
+        "interval",
+        hours=1,
+        id="cleanup_refresh_tokens",
+        replace_existing=True,
+    )
+    if not scheduler.running:
+        scheduler.start()
+    logger.info(
+        "Background scheduler started (escalations: 60s, stages: 5m, frames: 1m, tokens: 1h)"
+    )
 
 
 def stop_scheduler() -> None:
     if scheduler.running:
-        scheduler.shutdown()
+        scheduler.shutdown(wait=False)
         logger.info("Background scheduler stopped")

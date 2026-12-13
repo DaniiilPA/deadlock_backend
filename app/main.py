@@ -12,7 +12,6 @@ from app.api.router import api_router
 from app.core.config import settings
 from app.core.security import AppException
 from app.db.session import engine, get_db
-from app.tasks.scheduler import start_scheduler, stop_scheduler
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("app")
@@ -20,7 +19,6 @@ logger = logging.getLogger("app")
 
 def create_app(
     *,
-    enable_scheduler: bool = True,
     check_db_on_startup: bool = True,
 ) -> FastAPI:
     @asynccontextmanager
@@ -36,13 +34,8 @@ def create_app(
                 logger.critical("Не удалось подключиться к БД: %s", e)
                 raise e
 
-        if enable_scheduler:
-            start_scheduler()
-
         yield
 
-        if enable_scheduler:
-            stop_scheduler()
         if check_db_on_startup:
             logger.info("Закрытие пула соединений с БД...")
             await engine.dispose()

@@ -119,7 +119,7 @@ class ScheduleService:
                             id=uuid.uuid5(s.id, code),
                             schedule_id=s.id,
                             equipment_type=code,
-                            required_count=count, 
+                            required_count=count,
                             is_required=False,
                         )
                     )
@@ -260,7 +260,7 @@ class ScheduleService:
                     phantom_end_date=ensure_utc(item.base_end_date),
                     status=ScheduleStatusEnum.PLANNED.value,
                     is_critical_path=item.is_critical_path,
-                    allowed_equipment=allowed_types, 
+                    allowed_equipment=allowed_types,
                 )
                 self._repo.add(schedule)
                 await self._session.flush()
