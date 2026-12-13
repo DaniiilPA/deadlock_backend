@@ -9,11 +9,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.exceptions import DomainException, EntityNotFoundException, ProjectNotFoundException
 from app.core.imaging import image_file_to_base64, render_annotated_frame
 from app.core.url_safety import UnsafeStreamURLError, validate_camera_stream_url
+from app.core.utils import ensure_utc
 from app.db.models import Camera, CameraFrameAnalysis, CameraIntervalAnalytics, User
 from app.repositories.dictionary_repo import DictionaryRepository
 from app.repositories.monitoring_repo import MonitoringRepository
 from app.repositories.project_repo import ProjectRepository
-from app.schemas.monitoring import CameraCreate, CameraUpdate, DetectionItem, EmbeddingItem
+from app.schemas.monitoring import (
+    CameraCreate,
+    CameraUpdate,
+    DetectionItem,
+    EmbeddingItem,
+    WorkerRuntimeConfig,
+)
+from app.services.dictionary_service import DEFAULT_FRAME_RETENTION_DAYS
 
 logger = logging.getLogger("monitoring_service")
 
@@ -196,8 +204,34 @@ class MonitoringService:
             await self._session.commit()
         return record
 
-    async def cleanup_old_frames(self, retention_minutes: int) -> dict:
-        cutoff = datetime.now(timezone.utc) - timedelta(minutes=retention_minutes)
+    async def get_worker_config(self) -> WorkerRuntimeConfig:
+        row = await self._repo.get_worker_config()
+        if row is None:
+            return WorkerRuntimeConfig()
+        return WorkerRuntimeConfig.model_validate(row)
+
+    async def update_worker_config(
+        self, data: WorkerRuntimeConfig
+    ) -> WorkerRuntimeConfig:
+        row = await self._repo.upsert_worker_config(
+            capture_interval_sec=data.capture_interval_sec,
+            analytics_interval_sec=data.analytics_interval_sec,
+            window_frames_count=data.window_frames_count,
+            idle_pixel_threshold=data.idle_pixel_threshold,
+            reid_similarity_threshold=data.reid_similarity_threshold,
+            frame_retention_minutes=data.frame_retention_minutes,
+        )
+        await self._session.commit()
+        return WorkerRuntimeConfig.model_validate(row)
+
+    async def cleanup_old_frames(
+        self,
+        retention_minutes: int,
+        *,
+        now: datetime | None = None,
+    ) -> dict:
+        current_time = ensure_utc(now) or datetime.now(timezone.utc)
+        cutoff = current_time - timedelta(minutes=retention_minutes)
 
         paths = list(await self._repo.delete_frames_before(cutoff))
         await self._session.commit()
@@ -208,6 +242,50 @@ class MonitoringService:
             "retention_minutes": retention_minutes,
             "cutoff": cutoff.isoformat(),
             "db_records_deleted": len(paths),
+            "files_deleted": deleted_files,
+            "files_missing": missing_files,
+        }
+
+    async def cleanup_frames_by_policy(
+        self,
+        *,
+        now: datetime | None = None,
+    ) -> dict:
+        """Delete transient frames older than WorkerConfig.frame_retention_minutes
+        and report-saved frames older than per-project/global SystemSetting.frame_retention_days."""
+        current_time = ensure_utc(now) or datetime.now(timezone.utc)
+        worker_cfg = await self.get_worker_config()
+        global_settings = await self._dict_repo.get_global_settings()
+        default_retention_days = (
+            global_settings.frame_retention_days
+            if global_settings is not None
+            else DEFAULT_FRAME_RETENTION_DAYS
+        )
+
+        transient_cutoff = current_time - timedelta(
+            minutes=worker_cfg.frame_retention_minutes
+        )
+        transient_paths = list(await self._repo.delete_frames_before(transient_cutoff))
+        report_paths = list(
+            await self._repo.delete_expired_report_frames(
+                now=current_time,
+                default_retention_days=default_retention_days,
+            )
+        )
+        await self._session.commit()
+
+        all_paths = transient_paths + report_paths
+        deleted_files, missing_files = await asyncio.to_thread(
+            _delete_files_sync, all_paths
+        )
+
+        return {
+            "retention_minutes": worker_cfg.frame_retention_minutes,
+            "default_retention_days": default_retention_days,
+            "cutoff": transient_cutoff.isoformat(),
+            "transient_records_deleted": len(transient_paths),
+            "report_records_deleted": len(report_paths),
+            "db_records_deleted": len(all_paths),
             "files_deleted": deleted_files,
             "files_missing": missing_files,
         }

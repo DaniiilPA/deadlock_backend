@@ -11,10 +11,10 @@ from sqlalchemy.orm import selectinload
 
 from app.core.config import settings
 from app.core.url_safety import UnsafeStreamURLError, resolve_camera_stream_target
-from app.core.worker_config import get_worker_config
 from app.db.models import Project
 from app.db.session import AsyncSessionLocal
 from app.ml.model import ModelPipeline
+from app.schemas.monitoring import WorkerRuntimeConfig
 from app.services.monitoring_service import MonitoringService
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] [VISION] %(message)s")
@@ -172,10 +172,11 @@ async def run_vision_task():
 
     async with httpx.AsyncClient(follow_redirects=False) as http_client:
         while True:
-            cfg = get_worker_config()
+            cfg = WorkerRuntimeConfig()
 
             try:
                 async with AsyncSessionLocal() as session:
+                    cfg = await MonitoringService(session).get_worker_config()
                     await capture_active_projects_once(http_client, session)
             except Exception as e:
                 logger.error("Ошибка в vision task: %s", e)

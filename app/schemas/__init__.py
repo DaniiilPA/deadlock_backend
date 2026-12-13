@@ -47,6 +47,7 @@ from .monitoring import (
     EmbeddingItem,
     IntervalAnalyticsResponse,
     CameraSnapshotResponse,
+    WorkerRuntimeConfig,
 )
 from .alerts import (
     AlertTriggerRequest,
@@ -112,6 +113,7 @@ __all__ = [
     "EmbeddingItem",
     "IntervalAnalyticsResponse",
     "CameraSnapshotResponse",
+    "WorkerRuntimeConfig",
     # alerts
     "AlertTriggerRequest",
     "AlertResolveRequest",

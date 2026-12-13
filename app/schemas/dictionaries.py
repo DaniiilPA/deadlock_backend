@@ -1,5 +1,5 @@
 import uuid
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class ProjectTypeResponse(BaseModel):
@@ -31,6 +31,6 @@ class SystemSettingsResponse(BaseModel):
 
 
 class SystemSettingsUpdate(BaseModel):
-    yellow_to_red_timeout_hours: int = 48
-    idle_threshold_minutes: int = 30
-    frame_retention_days: int = 7
+    yellow_to_red_timeout_hours: int = Field(default=48, ge=1, le=720)
+    idle_threshold_minutes: int = Field(default=30, ge=1, le=1440)
+    frame_retention_days: int = Field(default=7, ge=1, le=365)

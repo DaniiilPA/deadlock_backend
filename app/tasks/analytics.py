@@ -1,23 +1,25 @@
 import asyncio
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import logging
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.utils import ensure_utc
 from app.core.vision_analytics import (
     FrameSnapshot,
     ProjectWindowAnalysis,
     analyze_project_window,
 )
-from app.core.worker_config import WorkerRuntimeConfig, get_worker_config
 from app.db.models import (
     CameraFrameAnalysis,
     Project,
 )
 from app.db.session import AsyncSessionLocal
+from app.schemas.monitoring import WorkerRuntimeConfig
 from app.services.alert_service import AlertService
+from app.services.dictionary_service import DictionaryService
 from app.services.monitoring_service import MonitoringService
 from app.services.schedule_service import ScheduleService
 
@@ -35,12 +37,14 @@ async def process_project_analytics(
     alert_service: AlertService | None = None,
     schedule_service: ScheduleService | None = None,
     monitoring_service: MonitoringService | None = None,
+    dictionary_service: DictionaryService | None = None,
 ) -> ProjectWindowAnalysis | None:
     """Analyze the latest frame window for one ACTIVE project, persist project-level
     interval analytics (`camera_id=None`), and sync alert violations."""
     alerts = alert_service or AlertService(session)
     schedules_svc = schedule_service or ScheduleService(session)
     monitoring = monitoring_service or MonitoringService(session)
+    dict_svc = dictionary_service or DictionaryService(session)
 
     # Always use the freshly synced schedules returned by ScheduleService
     schedules_sorted = await schedules_svc.sync_stage_statuses(project.id, now=now)
@@ -56,12 +60,16 @@ async def process_project_analytics(
     if not current_stage:
         return None
 
+    effective_settings = await dict_svc.get_effective_settings(project.id)
+    lookback_cutoff = now - timedelta(minutes=effective_settings.idle_threshold_minutes)
+
     needed_limit = cfg.window_frames_count * max(len(project.cameras), 1)
     frames_stmt = (
         select(CameraFrameAnalysis)
         .where(
             CameraFrameAnalysis.project_id == project.id,
             CameraFrameAnalysis.processed_at.is_not(None),
+            CameraFrameAnalysis.captured_at >= lookback_cutoff,
         )
         .order_by(desc(CameraFrameAnalysis.captured_at))
         .limit(needed_limit)
@@ -104,6 +112,7 @@ async def process_project_analytics(
         idle_pixel_threshold=cfg.idle_pixel_threshold,
         reid_similarity_threshold=cfg.reid_similarity_threshold,
         ml_class_to_code=ml_class_to_code,
+        yellow_to_red_timeout_hours=effective_settings.yellow_to_red_timeout_hours,
     )
 
     await monitoring.record_project_interval_analytics(
@@ -131,10 +140,11 @@ async def run_analytics_once(
     now: datetime | None = None,
 ) -> int:
     """Process one analytics tick across all ACTIVE projects with per-project error isolation."""
-    tick_now = now or datetime.now(timezone.utc)
+    tick_now = ensure_utc(now) or datetime.now(timezone.utc)
     alert_service = AlertService(session)
     schedule_service = ScheduleService(session)
     monitoring_service = MonitoringService(session)
+    dictionary_service = DictionaryService(session)
     ml_class_to_code = await monitoring_service.get_ml_class_to_code_map()
 
     # Load plain UUIDs up front so per-project rollback never expires an iterated ORM list
@@ -168,6 +178,7 @@ async def run_analytics_once(
                 alert_service=alert_service,
                 schedule_service=schedule_service,
                 monitoring_service=monitoring_service,
+                dictionary_service=dictionary_service,
             )
             if result is not None:
                 processed += 1
@@ -182,10 +193,11 @@ async def run_analytics_task():
     logger.info("Analytics worker запущен")
 
     while True:
-        cfg = get_worker_config()
+        cfg = WorkerRuntimeConfig()
 
         try:
             async with AsyncSessionLocal() as session:
+                cfg = await MonitoringService(session).get_worker_config()
                 processed = await run_analytics_once(session, cfg)
                 logger.info("Матрица окна обсчитана (проектов: %d)", processed)
         except Exception as e:

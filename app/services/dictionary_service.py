@@ -1,8 +1,14 @@
+import uuid
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import EquipmentType, ProjectType, SystemSetting
 from app.repositories.dictionary_repo import DictionaryRepository
 from app.schemas.dictionaries import SystemSettingsUpdate
+
+DEFAULT_YELLOW_TO_RED_TIMEOUT_HOURS = 48
+DEFAULT_IDLE_THRESHOLD_MINUTES = 30
+DEFAULT_FRAME_RETENTION_DAYS = 7
 
 
 class DictionaryService:
@@ -14,6 +20,15 @@ class DictionaryService:
         self._session = session
         self._repo = repo or DictionaryRepository(session)
 
+    @staticmethod
+    def _default_settings(project_id: uuid.UUID | None = None) -> SystemSetting:
+        return SystemSetting(
+            project_id=project_id,
+            yellow_to_red_timeout_hours=DEFAULT_YELLOW_TO_RED_TIMEOUT_HOURS,
+            idle_threshold_minutes=DEFAULT_IDLE_THRESHOLD_MINUTES,
+            frame_retention_days=DEFAULT_FRAME_RETENTION_DAYS,
+        )
+
     async def list_project_types(self) -> list[ProjectType]:
         return list(await self._repo.get_project_types())
 
@@ -23,18 +38,35 @@ class DictionaryService:
     async def get_global_settings(self) -> SystemSetting:
         settings = await self._repo.get_global_settings()
         if not settings:
-            settings = SystemSetting(
-                project_id=None,
-                yellow_to_red_timeout_hours=48,
-                idle_threshold_minutes=30,
-                frame_retention_days=7,
-            )
-            self._repo.add(settings)
-            await self._session.commit()
+            return self._default_settings(project_id=None)
         return settings
 
+    async def get_effective_settings(self, project_id: uuid.UUID) -> SystemSetting:
+        """Resolve per-project settings override, falling back to global settings and system defaults."""
+        project_settings = await self._repo.get_project_settings(project_id)
+        if project_settings is not None:
+            return project_settings
+        return await self.get_global_settings()
+
     async def update_global_settings(self, data: SystemSettingsUpdate) -> SystemSetting:
-        settings = await self.get_global_settings()
+        settings = await self._repo.get_global_settings()
+        if settings is None:
+            settings = SystemSetting(
+                project_id=None,
+                yellow_to_red_timeout_hours=data.yellow_to_red_timeout_hours,
+                idle_threshold_minutes=data.idle_threshold_minutes,
+                frame_retention_days=data.frame_retention_days,
+            )
+            self._repo.add(settings)
+            try:
+                await self._session.commit()
+                return settings
+            except IntegrityError:
+                await self._session.rollback()
+                settings = await self._repo.get_global_settings()
+                if settings is None:
+                    raise
+
         settings.yellow_to_red_timeout_hours = data.yellow_to_red_timeout_hours
         settings.idle_threshold_minutes = data.idle_threshold_minutes
         settings.frame_retention_days = data.frame_retention_days

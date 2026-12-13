@@ -1,9 +1,21 @@
-import os
 import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, func, text
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    desc,
+    func,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -51,6 +63,13 @@ class Camera(Base):
 
 class CameraFrameAnalysis(Base):
     __tablename__ = "camera_frame_analyses"
+    __table_args__ = (
+        Index(
+            "ix_camera_frame_analyses_project_captured_at_desc",
+            "project_id",
+            desc("captured_at"),
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
@@ -94,15 +113,16 @@ class CameraFrameAnalysis(Base):
     camera: Mapped["Camera"] = relationship(back_populates="frame_analyses")
     project: Mapped["Project"] = relationship()
 
-    @property
-    def image_url(self) -> str | None:
-        if not self.image_path:
-            return None
-        return f"/static/{os.path.basename(self.image_path)}"
-
 
 class CameraIntervalAnalytics(Base):
     __tablename__ = "camera_interval_analytics"
+    __table_args__ = (
+        Index(
+            "ix_camera_interval_analytics_project_interval_end_desc",
+            "project_id",
+            desc("interval_end"),
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
@@ -163,3 +183,38 @@ class CameraIntervalAnalytics(Base):
     project: Mapped["Project"] = relationship()
     schedule: Mapped["ProjectSchedule | None"] = relationship()
     camera: Mapped["Camera | None"] = relationship(back_populates="interval_analytics")
+
+
+class WorkerConfig(Base):
+    __tablename__ = "worker_configs"
+    __table_args__ = (
+        CheckConstraint("id = 1", name="ck_worker_configs_singleton"),
+    )
+
+    id: Mapped[int] = mapped_column(
+        Integer, primary_key=True, server_default=text("1"), default=1
+    )
+    capture_interval_sec: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("3"), default=3
+    )
+    analytics_interval_sec: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("6"), default=6
+    )
+    window_frames_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("10"), default=10
+    )
+    idle_pixel_threshold: Mapped[float] = mapped_column(
+        Float, nullable=False, server_default=text("15.0"), default=15.0
+    )
+    reid_similarity_threshold: Mapped[float] = mapped_column(
+        Float, nullable=False, server_default=text("0.78"), default=0.78
+    )
+    frame_retention_minutes: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("5"), default=5
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )

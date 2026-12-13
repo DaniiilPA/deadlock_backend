@@ -84,3 +84,14 @@ class CameraSnapshotResponse(BaseModel):
     detected_classes_ru: list[str] = []
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class WorkerRuntimeConfig(BaseModel):
+    capture_interval_sec: int = Field(default=3, ge=1, le=300)
+    analytics_interval_sec: int = Field(default=6, ge=2, le=600)
+    window_frames_count: int = Field(default=10, ge=3, le=100)
+    idle_pixel_threshold: float = Field(default=15.0, ge=1.0, le=100.0)
+    reid_similarity_threshold: float = Field(default=0.78, ge=0.5, le=0.99)
+    frame_retention_minutes: int = Field(default=5, ge=1, le=1440)
+
+    model_config = ConfigDict(from_attributes=True)

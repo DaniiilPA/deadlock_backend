@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy import select
 
 from app.core.config import settings
-from app.core.worker_config import WorkerRuntimeConfig
+from app.schemas.monitoring import WorkerRuntimeConfig
 from app.db.models import (
     Camera,
     CameraFrameAnalysis,

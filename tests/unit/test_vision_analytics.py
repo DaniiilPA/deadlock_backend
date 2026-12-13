@@ -446,3 +446,43 @@ def test_nan_and_inf_in_embeddings_and_bboxes_are_handled_safely():
     motion = analyze_camera_motion(bad_frames, idle_pixel_threshold=15.0)
     assert motion.idle_by_class == {"excavator": 1}
     assert motion.active_by_class == {}
+
+
+def test_yellow_to_red_timeout_hours_overrides_all_yellow_violations():
+    now = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+    # 1 stationary excavator (idle), 1 unauthorized crane (mismatch), 4 dump_trucks when 1 required (surplus),
+    # 0 bulldozers when 1 required (non-critical deficit)
+    dets = [
+        _det(0, "excavator", [10, 10, 80, 80]),
+        _det(1, "tower_crane", [100, 10, 170, 80]),
+        _det(2, "dump_truck", [200, 10, 260, 70]),
+        _det(3, "dump_truck", [300, 10, 360, 70]),
+        _det(4, "dump_truck", [400, 10, 460, 70]),
+        _det(5, "dump_truck", [500, 10, 560, 70]),
+    ]
+    frames = [
+        FrameSnapshot(uuid.uuid4(), "cam-1", now - timedelta(seconds=10), dets),
+        FrameSnapshot(uuid.uuid4(), "cam-1", now, dets),
+    ]
+    analysis = analyze_project_window(
+        project_id=uuid.uuid4(),
+        schedule_id=uuid.uuid4(),
+        stage_status="IN_PROGRESS",
+        stage_base_start=now - timedelta(days=1),
+        is_critical_path=False,
+        required_equipment={"excavator": 1, "dump_truck": 1, "bulldozer": 1},
+        allowed_equipment=[],
+        frames=frames,
+        now=now,
+        yellow_to_red_timeout_hours=9,
+    )
+    by_type = {v.trigger_type: v for v in analysis.candidate_violations}
+    assert set(by_type.keys()) == {
+        "EQUIPMENT_DEFICIT",
+        "EQUIPMENT_IDLE",
+        "EQUIPMENT_MISMATCH",
+        "EQUIPMENT_SURPLUS",
+    }
+    for v in by_type.values():
+        assert v.severity == "YELLOW"
+        assert v.escalation_hours == 9

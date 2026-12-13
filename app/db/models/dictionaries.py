@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, func, text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, func, text
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -137,6 +137,14 @@ class StageTemplate(Base):
 
 class SystemSetting(Base):
     __tablename__ = "system_settings"
+    __table_args__ = (
+        Index(
+            "uq_system_settings_global",
+            text("(1)"),
+            unique=True,
+            postgresql_where=text("project_id IS NULL"),
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),

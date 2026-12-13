@@ -3,9 +3,8 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from app.db.session import AsyncSessionLocal
 from app.services.alert_service import AlertService
-from app.services.schedule_service import ScheduleService
-from app.core.worker_config import get_worker_config
 from app.services.monitoring_service import MonitoringService
+from app.services.schedule_service import ScheduleService
 
 logger = logging.getLogger("scheduler")
 scheduler = AsyncIOScheduler()
@@ -36,17 +35,19 @@ async def sync_stages_job() -> None:
 async def cleanup_frames_job() -> None:
     async with AsyncSessionLocal() as session:
         try:
-            retention = get_worker_config().frame_retention_minutes
             service = MonitoringService(session)
-            stats = await service.cleanup_old_frames(retention)
+            stats = await service.cleanup_frames_by_policy()
 
             if stats["db_records_deleted"] > 0:
                 logger.info(
-                    "Cleanup кадров: удалено %d записей БД, %d файлов "
-                    "(retention %d мин, отсутствовало %d файлов)",
+                    "Cleanup кадров: удалено %d записей БД (сырых: %d, отчётных: %d), %d файлов "
+                    "(retention %d мин / %d дн, отсутствовало %d файлов)",
                     stats["db_records_deleted"],
+                    stats["transient_records_deleted"],
+                    stats["report_records_deleted"],
                     stats["files_deleted"],
                     stats["retention_minutes"],
+                    stats["default_retention_days"],
                     stats["files_missing"],
                 )
         except Exception as e:

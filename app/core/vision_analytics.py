@@ -340,11 +340,28 @@ def analyze_project_window(
     idle_pixel_threshold: float = 15.0,
     reid_similarity_threshold: float = 0.78,
     ml_class_to_code: Mapping[str, str] | None = None,
+    yellow_to_red_timeout_hours: int | None = None,
     deficit_escalation_hours: int = 12,
     idle_escalation_hours: int = 24,
     mismatch_escalation_hours: int = 8,
 ) -> ProjectWindowAnalysis:
     """Pure functional evaluation of a project's frame window -> equipment counts & alert candidates."""
+    effective_deficit_hours = (
+        yellow_to_red_timeout_hours
+        if yellow_to_red_timeout_hours is not None
+        else deficit_escalation_hours
+    )
+    effective_idle_hours = (
+        yellow_to_red_timeout_hours
+        if yellow_to_red_timeout_hours is not None
+        else idle_escalation_hours
+    )
+    effective_mismatch_hours = (
+        yellow_to_red_timeout_hours
+        if yellow_to_red_timeout_hours is not None
+        else mismatch_escalation_hours
+    )
+    effective_surplus_hours = yellow_to_red_timeout_hours
     frames_by_cam: dict[str, list[FrameSnapshot]] = {}
     for frame in frames:
         frames_by_cam.setdefault(frame.camera_id, []).append(frame)
@@ -479,7 +496,7 @@ def analyze_project_window(
                 severity="RED",
                 trigger_type="EQUIPMENT_DEFICIT",
                 trigger_frame_id=last_frame_id,
-                escalation_hours=deficit_escalation_hours,
+                escalation_hours=None,
                 details={
                     "message": f"Критический дефицит техники: {missing_text}",
                     "missing_equipment": missing_equipment,
@@ -499,7 +516,7 @@ def analyze_project_window(
                 severity="YELLOW",
                 trigger_type="EQUIPMENT_DEFICIT",
                 trigger_frame_id=last_frame_id,
-                escalation_hours=deficit_escalation_hours,
+                escalation_hours=effective_deficit_hours,
                 details={
                     "message": f"Дефицит техники на этапе: {missing_text}",
                     "missing_equipment": missing_equipment,
@@ -519,7 +536,7 @@ def analyze_project_window(
                 severity="YELLOW",
                 trigger_type="EQUIPMENT_IDLE",
                 trigger_frame_id=last_frame_id,
-                escalation_hours=idle_escalation_hours,
+                escalation_hours=effective_idle_hours,
                 details={
                     "message": f"Зафиксирован технологический простой техники: {idle_list_str}",
                     "idle_equipment": idle_by_class,
@@ -537,7 +554,7 @@ def analyze_project_window(
                 severity="YELLOW",
                 trigger_type="EQUIPMENT_MISMATCH",
                 trigger_frame_id=last_frame_id,
-                escalation_hours=mismatch_escalation_hours,
+                escalation_hours=effective_mismatch_hours,
                 details={
                     "message": f"На объекте зафиксирована лишняя техника: {unauth_str}",
                     "unauthorized_types": unauthorized_equipment,
@@ -556,6 +573,7 @@ def analyze_project_window(
                 severity="YELLOW",
                 trigger_type="EQUIPMENT_SURPLUS",
                 trigger_frame_id=last_frame_id,
+                escalation_hours=effective_surplus_hours,
                 details={
                     "message": f"Избыток техники сверх норматива: {surplus_str}",
                     "surplus_equipment": surplus_equipment,

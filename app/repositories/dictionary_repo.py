@@ -1,3 +1,4 @@
+import uuid
 from typing import Sequence
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,6 +24,10 @@ class DictionaryRepository:
 
     async def get_global_settings(self) -> SystemSetting | None:
         query = select(SystemSetting).where(SystemSetting.project_id.is_(None))
+        return await self._session.scalar(query)
+
+    async def get_project_settings(self, project_id: uuid.UUID) -> SystemSetting | None:
+        query = select(SystemSetting).where(SystemSetting.project_id == project_id)
         return await self._session.scalar(query)
 
     def add(self, entity) -> None:

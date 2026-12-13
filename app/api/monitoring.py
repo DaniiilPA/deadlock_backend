@@ -7,11 +7,6 @@ from app.api.dependencies import (
     require_project_access,
     require_roles,
 )
-from app.core.worker_config import (
-    WorkerRuntimeConfig,
-    get_worker_config,
-    save_worker_config,
-)
 from app.db.models import User
 from app.schemas import (
     CameraCreate,
@@ -20,6 +15,7 @@ from app.schemas import (
     CameraUpdate,
     IntervalAnalyticsResponse,
     MessageResponse,
+    WorkerRuntimeConfig,
 )
 from app.services.monitoring_service import MonitoringService
 
@@ -107,10 +103,11 @@ async def list_interval_analytics(
     summary="Получение текущих настроек видеоаналитики и воркера (Только Админ)",
 )
 async def get_runtime_worker_config(
+    service: MonitoringService = Depends(get_monitoring_service),
     current_user: User = Depends(require_roles("admin")),
 ):
     """Показывает текущие интервалы опроса, высоту матрицы и активный сценарий."""
-    return get_worker_config()
+    return await service.get_worker_config()
 
 
 @router.put(
@@ -120,10 +117,10 @@ async def get_runtime_worker_config(
 )
 async def update_runtime_worker_config(
     payload: WorkerRuntimeConfig,
+    service: MonitoringService = Depends(get_monitoring_service),
     current_user: User = Depends(require_roles("admin")),
 ):
-    save_worker_config(payload)
-    return payload
+    return await service.update_worker_config(payload)
 
 
 @router.get(

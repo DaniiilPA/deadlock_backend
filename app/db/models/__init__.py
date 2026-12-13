@@ -16,6 +16,7 @@ from .monitoring import (
     Camera,
     CameraFrameAnalysis,
     CameraIntervalAnalytics,
+    WorkerConfig,
 )
 from .projects import (
     Project,
@@ -43,6 +44,7 @@ __all__ = [
     "Camera",
     "CameraFrameAnalysis",
     "CameraIntervalAnalytics",
+    "WorkerConfig",
     # Incidents, Resolutions & Audit
     "Alert",
     "AlertResolution",

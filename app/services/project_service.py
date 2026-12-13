@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime, timezone
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import (
@@ -13,6 +14,7 @@ from app.db.models import (
     SystemSetting,
     User,
 )
+from app.repositories.dictionary_repo import DictionaryRepository
 from app.repositories.project_repo import ProjectRepository
 from app.repositories.user_repo import UserRepository
 from app.schemas.projects import (
@@ -22,6 +24,7 @@ from app.schemas.projects import (
     ProjectAssignmentCreate,
 )
 from app.schemas.dictionaries import SystemSettingsUpdate
+from app.services.dictionary_service import DictionaryService
 
 
 class ProjectService:
@@ -30,10 +33,12 @@ class ProjectService:
         session: AsyncSession,
         project_repo: ProjectRepository | None = None,
         user_repo: UserRepository | None = None,
+        dict_repo: DictionaryRepository | None = None,
     ) -> None:
         self._session = session
         self._repo = project_repo or ProjectRepository(session)
         self._user_repo = user_repo or UserRepository(session)
+        self._dict_service = DictionaryService(session, repo=dict_repo)
 
     async def create_project(self, data: ProjectCreate, creator_id: uuid.UUID) -> Project:
         """Создание новой карточки ОКС в статусе DRAFT"""
@@ -52,17 +57,6 @@ class ProjectService:
             current_special_status="NONE",
         )
         self._repo.add(project)
-        await self._session.flush()
-
-        # Создаем индивидуальные настройки под проект (по дефолту 48ч / 30мин / 7дней)
-        settings = SystemSetting(
-            project_id=project.id,
-            yellow_to_red_timeout_hours=48,
-            idle_threshold_minutes=30,
-            frame_retention_days=7,
-        )
-        self._repo.add(settings)
-
         await self._session.commit()
         return project
 
@@ -164,8 +158,10 @@ class ProjectService:
             try:
                 parsed_uuid = uuid.UUID(raw_identifier)
                 target_user = await self._user_repo.get_active_by_id(parsed_uuid)
-            except ValueError:
-                raise DomainException("Некорректный идентификатор: укажите валидный Email или UUID")
+            except ValueError as exc:
+                raise DomainException(
+                    "Некорректный идентификатор: укажите валидный Email или UUID"
+                ) from exc
 
         if not target_user:
             raise EntityNotFoundException(f"Пользователь '{raw_identifier}' не найден в системе")
@@ -188,7 +184,14 @@ class ProjectService:
             role_in_project=data.role_in_project,
         )
         self._repo.add(assignment)
-        await self._session.commit()
+        try:
+            await self._session.commit()
+        except IntegrityError as exc:
+            await self._session.rollback()
+            raise DomainException(
+                f"Пользователь {target_user.email} уже назначен на данный объект",
+                status_code=409,
+            ) from exc
         return assignment
 
     async def remove_assignment(
@@ -215,22 +218,21 @@ class ProjectService:
                 frame_retention_days=data.frame_retention_days,
             )
             self._repo.add(settings)
-        else:
-            settings.yellow_to_red_timeout_hours = data.yellow_to_red_timeout_hours
-            settings.idle_threshold_minutes = data.idle_threshold_minutes
-            settings.frame_retention_days = data.frame_retention_days
+            try:
+                await self._session.commit()
+                return settings
+            except IntegrityError:
+                await self._session.rollback()
+                settings = await self._repo.get_project_settings(project_id)
+                if not settings:
+                    raise
 
+        settings.yellow_to_red_timeout_hours = data.yellow_to_red_timeout_hours
+        settings.idle_threshold_minutes = data.idle_threshold_minutes
+        settings.frame_retention_days = data.frame_retention_days
         await self._session.commit()
         return settings
-    
+
     async def get_settings(self, project_id: uuid.UUID) -> SystemSetting:
         await self.get_project(project_id)
-        settings = await self._repo.get_project_settings(project_id)
-        if not settings:
-            return SystemSetting(
-                project_id=project_id,
-                yellow_to_red_timeout_hours=48,
-                idle_threshold_minutes=30,
-                frame_retention_days=7
-            )
-        return settings
+        return await self._dict_service.get_effective_settings(project_id)

@@ -1,7 +1,8 @@
 import uuid
 from datetime import datetime
 from typing import Sequence
-from sqlalchemy import delete, select
+from sqlalchemy import Integer, cast, delete, func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import (
@@ -9,6 +10,8 @@ from app.db.models import (
     CameraFrameAnalysis,
     CameraIntervalAnalytics,
     Project,
+    SystemSetting,
+    WorkerConfig,
 )
 
 
@@ -75,6 +78,79 @@ class MonitoringRepository:
         )
         result = await self._session.execute(stmt)
         return [row[0] for row in result.all() if row[0]]
+
+    async def delete_expired_report_frames(
+        self,
+        now: datetime,
+        default_retention_days: int,
+    ) -> Sequence[str]:
+        """Delete report-saved frames older than each project's SystemSetting.frame_retention_days
+        (falling back to global/default retention_days)."""
+        project_retention_subq = (
+            select(SystemSetting.frame_retention_days)
+            .where(SystemSetting.project_id == CameraFrameAnalysis.project_id)
+            .correlate(CameraFrameAnalysis)
+            .scalar_subquery()
+        )
+        effective_days = cast(
+            func.coalesce(project_retention_subq, default_retention_days),
+            Integer,
+        )
+        retention_interval = func.make_interval(0, 0, 0, effective_days)
+        stmt = (
+            delete(CameraFrameAnalysis)
+            .where(
+                CameraFrameAnalysis.is_saved_for_report.is_(True),
+                CameraFrameAnalysis.captured_at < (now - retention_interval),
+            )
+            .returning(CameraFrameAnalysis.image_path)
+        )
+        result = await self._session.execute(stmt)
+        return [row[0] for row in result.all() if row[0]]
+
+    async def get_worker_config(self) -> WorkerConfig | None:
+        return await self._session.get(WorkerConfig, 1)
+
+    async def upsert_worker_config(
+        self,
+        *,
+        capture_interval_sec: int,
+        analytics_interval_sec: int,
+        window_frames_count: int,
+        idle_pixel_threshold: float,
+        reid_similarity_threshold: float,
+        frame_retention_minutes: int,
+    ) -> WorkerConfig:
+        stmt = (
+            pg_insert(WorkerConfig)
+            .values(
+                id=1,
+                capture_interval_sec=capture_interval_sec,
+                analytics_interval_sec=analytics_interval_sec,
+                window_frames_count=window_frames_count,
+                idle_pixel_threshold=idle_pixel_threshold,
+                reid_similarity_threshold=reid_similarity_threshold,
+                frame_retention_minutes=frame_retention_minutes,
+            )
+            .on_conflict_do_update(
+                index_elements=[WorkerConfig.id],
+                set_={
+                    "capture_interval_sec": capture_interval_sec,
+                    "analytics_interval_sec": analytics_interval_sec,
+                    "window_frames_count": window_frames_count,
+                    "idle_pixel_threshold": idle_pixel_threshold,
+                    "reid_similarity_threshold": reid_similarity_threshold,
+                    "frame_retention_minutes": frame_retention_minutes,
+                    "updated_at": func.now(),
+                },
+            )
+            .returning(WorkerConfig)
+        )
+        result = await self._session.execute(
+            stmt,
+            execution_options={"populate_existing": True},
+        )
+        return result.scalar_one()
 
     def add(self, entity) -> None:
         self._session.add(entity)
