@@ -25,8 +25,18 @@ ENV/
 *.db
 *.sqlite3
 data/
+storage/*
+!storage/.gitkeep
+!storage/uploads/
 storage/uploads/*
 !storage/uploads/.gitkeep
+
+# Testing & Coverage
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
 
 # ML Model Weights (Файлы весов больше 100MB GitHub не пропустит)
 app/ml/weights/*
@@ -54,3 +64,10 @@ Thumbs.db
 *.svg
 *.webp
 *.bmp
+
+# Local AI agent customizations & session state
+AGENTS.md
+GEMINI.md
+PROGRESS.md
+.agents/
+.agent/

@@ -3,11 +3,13 @@ from datetime import datetime, timezone
 import logging
 import os
 import shutil
+import threading
 import uuid
 import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
+from app.core.config import settings
 from app.core.worker_config import get_worker_config
 from app.db.models import Camera, CameraFrameAnalysis, Project
 from app.db.session import AsyncSessionLocal
@@ -16,7 +18,21 @@ from app.ml.model import ModelPipeline
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] [VISION] %(message)s")
 logger = logging.getLogger("vision")
 
-ml_pipeline = ModelPipeline()
+_ml_pipeline: ModelPipeline | None = None
+_ml_pipeline_lock = threading.Lock()
+
+
+def get_ml_pipeline() -> ModelPipeline:
+    global _ml_pipeline
+    if _ml_pipeline is None:
+        with _ml_pipeline_lock:
+            if _ml_pipeline is None:
+                _ml_pipeline = ModelPipeline()
+    return _ml_pipeline
+
+
+def _process_frame_sync(image_path: str):
+    return get_ml_pipeline().process_frame(image_path)
 
 
 async def fetch_camera_frame(client: httpx.AsyncClient, stream_url: str, target_path: str) -> bool:
@@ -48,7 +64,7 @@ async def fetch_camera_frame(client: httpx.AsyncClient, stream_url: str, target_
 
 async def run_vision_task():
     logger.info("Vision worker запущен")
-    os.makedirs("storage", exist_ok=True)
+    os.makedirs(settings.STORAGE_DIR, exist_ok=True)
 
     async with httpx.AsyncClient() as http_client:
         while True:
@@ -70,14 +86,14 @@ async def run_vision_task():
                                 continue
 
                             filename = f"cam_{camera.id}_{int(now.timestamp())}.jpg"
-                            target_path = os.path.join("storage", filename)
+                            target_path = os.path.join(settings.STORAGE_DIR, filename)
 
                             success = await fetch_camera_frame(http_client, camera.stream_url, target_path)
                             if not success:
                                 continue
 
                             detections, embeddings = await asyncio.to_thread(
-                                ml_pipeline.process_frame, target_path
+                                _process_frame_sync, target_path
                             )
 
                             session.add(CameraFrameAnalysis(
