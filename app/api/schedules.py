@@ -95,7 +95,7 @@ async def start_stage_manually(
     service: ScheduleService = Depends(get_schedule_service),
     current_user: User = Depends(require_project_access("foreman", "engineer")),
 ):
-    return await service.start_stage_manually(schedule_id)
+    return await service.start_stage_manually(project_id, schedule_id)
 
 
 @router.post(
@@ -111,6 +111,7 @@ async def complete_stage_early(
     current_user: User = Depends(require_project_access("engineer")),
 ):
     return await service.complete_stage_early(
+        project_id=project_id,
         schedule_id=schedule_id,
         actual_end_date=payload.actual_end_date,
         foreman_comment=payload.foreman_comment,

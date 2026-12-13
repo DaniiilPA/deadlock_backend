@@ -1,6 +1,7 @@
 import uuid
 from datetime import datetime
 from enum import StrEnum
+from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -84,7 +85,7 @@ class ScheduleCompleteEarlyRequest(BaseModel):
 class CascadeShiftRequest(BaseModel):
     from_schedule_id: uuid.UUID
     shift_days: int  # < 0 опережение (влево), > 0 задержка (вправо)
-    target_timeline: str = "PHANTOM"  # "PHANTOM" или "BASE"
+    target_timeline: Literal["PHANTOM", "BASE"] = "PHANTOM"
     reason_comment: str
     document_reference: str | None = None
     close_special_status: bool = False

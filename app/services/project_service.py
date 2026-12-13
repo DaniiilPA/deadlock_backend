@@ -158,7 +158,7 @@ class ProjectService:
         target_user = None
 
         if "@" in raw_identifier:
-            target_user = await self._user_repo.get_by_email(raw_identifier)
+            target_user = await self._user_repo.get_by_email(raw_identifier.lower())
         else:
             try:
                 parsed_uuid = uuid.UUID(raw_identifier)

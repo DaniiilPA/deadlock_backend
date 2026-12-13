@@ -1,9 +1,8 @@
 import uuid
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import (
-    get_current_user,
     get_db,
     require_project_access,
     require_roles,
@@ -56,8 +55,8 @@ async def get_department_overview(
 async def get_audit_trail(
     project_id: uuid.UUID,
     action_type: str | None = None,
-    limit: int = 50,
-    offset: int = 0,
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
     service: AnalyticsService = Depends(get_analytics_service),
     current_user: User = Depends(require_project_access()),
 ):

@@ -30,11 +30,20 @@ class Settings(BaseSettings):
     DATABASE_URL: str = "postgresql+asyncpg://user:password@localhost:5432/auth_db"
     TEST_DATABASE_URL: str = "postgresql+asyncpg://postgres:postgrespassword@localhost:5432/app_db_test"
 
-    # Хранилище и разрешённые внутренние хосты камер
+    # Хранилище, CORS и разрешённые внутренние хосты камер
     STORAGE_DIR: str = "storage"
     ALLOWED_INTERNAL_CAMERA_HOSTS: list[str] = Field(
         default_factory=lambda: ["mock_camera", "localhost", "127.0.0.1"]
     )
+    CORS_ORIGINS: list[str] = Field(
+        default_factory=lambda: [
+            "http://localhost:3000",
+            "http://localhost:5173",
+            "http://127.0.0.1:3000",
+            "http://127.0.0.1:5173",
+        ]
+    )
+    TRUST_PROXY_HEADERS: bool = False
 
     @field_validator("JWT_SECRET_KEY")
     @classmethod
@@ -45,6 +54,19 @@ class Settings(BaseSettings):
         if stripped in _DISALLOWED_JWT_SECRETS:
             raise ValueError("JWT_SECRET_KEY must not use an insecure placeholder value")
         return stripped
+
+    @field_validator("CORS_ORIGINS")
+    @classmethod
+    def validate_cors_origins(cls, origins: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for origin in origins:
+            item = origin.strip()
+            if not item:
+                raise ValueError("CORS_ORIGINS must not contain empty values")
+            if item == "*":
+                raise ValueError("Wildcard '*' in CORS_ORIGINS is forbidden when allow_credentials=True")
+            cleaned.append(item)
+        return cleaned
 
     model_config = SettingsConfigDict(
         env_file=str(BASE_DIR / ".env"),

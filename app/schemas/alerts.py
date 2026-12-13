@@ -1,7 +1,10 @@
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict
+
+AlertSeverityLiteral = Literal["YELLOW", "RED"]
+AlertResolveActionLiteral = Literal["FALSE_ALARM", "PURPLE_STATUS", "ORANGE_STATUS"]
 
 
 class AlertTriggerRequest(BaseModel):
@@ -9,15 +12,15 @@ class AlertTriggerRequest(BaseModel):
 
     project_id: uuid.UUID
     schedule_id: uuid.UUID | None = None
-    severity: str = "YELLOW"  # "YELLOW" или "RED"
-    trigger_type: str  # Гибкая строка (дефицит, простой, слепая зона и т.д.)
+    severity: AlertSeverityLiteral = "YELLOW"
+    trigger_type: str
     trigger_frame_id: uuid.UUID | None = None
     details: dict[str, Any] | None = None
-    escalation_hours: int | None = None  # null = не эскалировать, int = часы до RED
+    escalation_hours: int | None = None
 
 
 class AlertResolveRequest(BaseModel):
-    action_taken: str  # "FALSE_ALARM", "PURPLE_STATUS", "ORANGE_STATUS"
+    action_taken: AlertResolveActionLiteral
     engineer_comment: str
     evidence_frame_ids: list[uuid.UUID] | None = None
     target_deadline: datetime | None = None

@@ -13,7 +13,6 @@ from app.core.exceptions import (
     EntityNotFoundException,
     ProjectNotFoundException,
 )
-from app.core.utils import ensure_utc
 from app.db.models import (
     Alert,
     AlertResolution,
@@ -394,6 +393,21 @@ class AlertService:
         await self._session.commit()
         return report
 
+    async def _check_project_member_permission(self, project_id: uuid.UUID, user: User) -> None:
+        if "admin" in user.roles:
+            return
+        project = await self._project_repo.get_by_id(project_id)
+        if not project:
+            raise ProjectNotFoundException(project_id)
+        if project.creator_id == user.id:
+            return
+        assignment = await self._project_repo.get_assignment(project_id, user.id)
+        if not assignment:
+            raise DomainException(
+                message="Вы не назначены на данный объект строительства",
+                status_code=403,
+            )
+
     async def list_alerts(
         self,
         current_user: User,
@@ -409,12 +423,7 @@ class AlertService:
                     message="Параметр project_id обязателен для сотрудников объекта",
                     status_code=400,
                 )
-            assignment = await self._project_repo.get_assignment(project_id, current_user.id)
-            if not assignment:
-                raise DomainException(
-                    message="Вы не назначены на данный объект строительства",
-                    status_code=403,
-                )
+            await self._check_project_member_permission(project_id, current_user)
 
         return list(
             await self._repo.list_alerts(
@@ -427,11 +436,7 @@ class AlertService:
         )
 
     async def get_active_alert(self, project_id: uuid.UUID, current_user: User) -> Alert | None:
-        if "admin" not in current_user.roles:
-            assignment = await self._project_repo.get_assignment(project_id, current_user.id)
-            if not assignment:
-                raise DomainException("Вы не назначены на данный объект строительства", status_code=403)
-
+        await self._check_project_member_permission(project_id, current_user)
         return await self._repo.get_active_alert_by_project(project_id)
 
     async def get_current_special_status(

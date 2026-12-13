@@ -4,6 +4,7 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.security import UnauthorizedException, decode_access_token
 from app.db.models import SpecialStatusWindow, User
 from app.db.session import get_db
@@ -14,9 +15,12 @@ bearer_scheme = HTTPBearer(auto_error=False)
 
 
 def get_client_ip(request: Request) -> str | None:
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()[:45]
+    if settings.TRUST_PROXY_HEADERS:
+        forwarded = request.headers.get("x-forwarded-for")
+        if forwarded:
+            first_ip = forwarded.split(",")[0].strip()[:45]
+            if first_ip:
+                return first_ip
     if request.client:
         return request.client.host[:45]
     return None
@@ -46,8 +50,8 @@ async def get_current_user(
         if payload.get("type") != "access":
             raise UnauthorizedException("Неверный тип токена")
         user_id = uuid.UUID(payload.get("sub"))
-    except Exception:
-        raise UnauthorizedException("Токен недействителен или истек")
+    except Exception as exc:
+        raise UnauthorizedException("Токен недействителен или истек") from exc
 
     return await auth_service.get_user_by_id(user_id)
 

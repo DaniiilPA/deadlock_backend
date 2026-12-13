@@ -1,9 +1,8 @@
 import uuid
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import (
-    get_current_user,
     get_db,
     require_project_access,
     require_roles,
@@ -94,8 +93,8 @@ async def delete_camera(
 )
 async def list_interval_analytics(
     project_id: uuid.UUID,
-    limit: int = 50,
-    offset: int = 0,
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
     service: MonitoringService = Depends(get_monitoring_service),
     current_user: User = Depends(require_project_access()),
 ):
@@ -105,10 +104,10 @@ async def list_interval_analytics(
 @router.get(
     "/monitoring/worker-config",
     response_model=WorkerRuntimeConfig,
-    summary="Получение текущих настроек видеоаналитики и воркера (НЕ ДОБАВЛЯТЬ НА ФРОНТ)",
+    summary="Получение текущих настроек видеоаналитики и воркера (Только Админ)",
 )
 async def get_runtime_worker_config(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_roles("admin")),
 ):
     """Показывает текущие интервалы опроса, высоту матрицы и активный сценарий."""
     return get_worker_config()

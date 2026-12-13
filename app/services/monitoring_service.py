@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import DomainException, EntityNotFoundException, ProjectNotFoundException
 from app.core.imaging import image_file_to_base64, render_annotated_frame
+from app.core.url_safety import UnsafeStreamURLError, validate_camera_stream_url
 from app.db.models import Camera, CameraIntervalAnalytics, User
 from app.repositories.dictionary_repo import DictionaryRepository
 from app.repositories.monitoring_repo import MonitoringRepository
@@ -28,6 +29,9 @@ class MonitoringService:
     async def _check_camera_permission(self, camera: Camera, user: User) -> None:
         if "admin" in user.roles:
             return
+        project = await self._project_repo.get_by_id(camera.project_id)
+        if project and project.creator_id == user.id:
+            return
         assignment = await self._project_repo.get_assignment(camera.project_id, user.id)
         if not assignment or assignment.role_in_project not in ("foreman", "engineer"):
             raise DomainException(
@@ -35,14 +39,22 @@ class MonitoringService:
                 status_code=403,
             )
 
+    @staticmethod
+    def _validate_stream_url(stream_url: str) -> str:
+        try:
+            return validate_camera_stream_url(stream_url, resolve_dns=False)
+        except UnsafeStreamURLError as exc:
+            raise DomainException(message=str(exc), status_code=400) from exc
+
     async def create_camera(self, project_id: uuid.UUID, data: CameraCreate) -> Camera:
         project = await self._repo.get_project_by_id(project_id)
         if not project:
             raise ProjectNotFoundException(project_id)
 
+        safe_url = self._validate_stream_url(data.stream_url)
         camera = Camera(
             project_id=project_id,
-            stream_url=data.stream_url,
+            stream_url=safe_url,
             is_active=True,
         )
         self._repo.add(camera)
@@ -63,7 +75,7 @@ class MonitoringService:
         await self._check_camera_permission(camera, current_user)
 
         if data.stream_url is not None:
-            camera.stream_url = data.stream_url
+            camera.stream_url = self._validate_stream_url(data.stream_url)
         if data.is_active is not None:
             camera.is_active = data.is_active
 

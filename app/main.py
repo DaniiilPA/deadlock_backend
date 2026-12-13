@@ -1,28 +1,21 @@
 from contextlib import asynccontextmanager
 import logging
 import os
-from fastapi import FastAPI, HTTPException, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.router import api_router
 from app.core.config import settings
 from app.core.security import AppException
-from app.db.session import engine
+from app.db.session import engine, get_db
 from app.tasks.scheduler import start_scheduler, stop_scheduler
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("app")
-
-CORS_ORIGINS = [
-    "http://localhost:3000",
-    "http://localhost:5173",
-    "http://127.0.0.1:3000",
-    "http://127.0.0.1:5173",
-]
 
 
 def create_app(
@@ -63,14 +56,23 @@ def create_app(
 
     application.add_middleware(
         CORSMiddleware,
-        allow_origins=CORS_ORIGINS,
+        allow_origins=settings.CORS_ORIGINS,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
     )
 
-    os.makedirs(settings.STORAGE_DIR, exist_ok=True)
-    application.mount("/static", StaticFiles(directory=settings.STORAGE_DIR), name="static")
+    @application.get("/health", tags=["Health"], summary="Проверка готовности API и БД")
+    async def healthcheck(db: AsyncSession = Depends(get_db)):
+        try:
+            await db.execute(text("SELECT 1"))
+        except Exception as exc:
+            logger.error("Healthcheck DB failure: %s", exc)
+            return JSONResponse(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                content={"status": "degraded", "database": "unavailable"},
+            )
+        return {"status": "ok", "database": "ok"}
 
     @application.exception_handler(AppException)
     async def app_exception_handler(request: Request, exc: AppException):

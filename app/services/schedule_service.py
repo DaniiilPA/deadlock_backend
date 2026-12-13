@@ -178,9 +178,11 @@ class ScheduleService:
         for pid in project_ids:
             await self.sync_stage_statuses(pid)
 
-    async def start_stage_manually(self, schedule_id: uuid.UUID) -> ProjectSchedule:
+    async def start_stage_manually(
+        self, project_id: uuid.UUID, schedule_id: uuid.UUID
+    ) -> ProjectSchedule:
         target_schedule = await self._repo.get_schedule_by_id(schedule_id)
-        if not target_schedule:
+        if not target_schedule or target_schedule.project_id != project_id:
             raise ScheduleNotFoundException(schedule_id)
 
         now = datetime.now(timezone.utc)
@@ -281,10 +283,14 @@ class ScheduleService:
         await self._session.commit()
 
     async def complete_stage_early(
-        self, schedule_id: uuid.UUID, actual_end_date: datetime, foreman_comment: str
+        self,
+        project_id: uuid.UUID,
+        schedule_id: uuid.UUID,
+        actual_end_date: datetime,
+        foreman_comment: str,
     ) -> ProjectSchedule:
         schedule = await self._repo.get_schedule_by_id(schedule_id)
-        if not schedule:
+        if not schedule or schedule.project_id != project_id:
             raise ScheduleNotFoundException(schedule_id)
 
         schedule.status = ScheduleStatusEnum.COMPLETED.value

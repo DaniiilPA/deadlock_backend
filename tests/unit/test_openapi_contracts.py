@@ -60,6 +60,10 @@ KEPT_PRODUCT_ENDPOINTS: set[tuple[str, str]] = {
     ("get", "/api/v1/projects/{project_id}/audit-trail"),
 }
 
+INFRA_ENDPOINTS: set[tuple[str, str]] = {
+    ("get", "/health"),
+}
+
 REMOVED_LEGACY_ENDPOINTS: set[tuple[str, str]] = {
     # 7 worker legacy endpoints
     ("post", "/api/v1/alerts/trigger"),
@@ -101,8 +105,8 @@ def test_removed_legacy_endpoints_are_absent():
     assert not still_present, f"Legacy endpoints should be removed: {sorted(still_present)}"
 
 
-def test_exact_api_surface_matches_46_expected_endpoints():
+def test_exact_api_surface_matches_expected_endpoints():
     actual = _collect_openapi_operations()
-    expected = LIVE_FRONTEND_ENDPOINTS | KEPT_PRODUCT_ENDPOINTS
-    assert len(expected) == 46
+    expected = LIVE_FRONTEND_ENDPOINTS | KEPT_PRODUCT_ENDPOINTS | INFRA_ENDPOINTS
+    assert len(expected) == 47
     assert actual == expected

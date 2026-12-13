@@ -1,16 +1,30 @@
 import uuid
 from datetime import datetime
 from typing import Any
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
+
+from app.core.url_safety import validate_camera_stream_url
 
 
 class CameraCreate(BaseModel):
     stream_url: str
 
+    @field_validator("stream_url")
+    @classmethod
+    def check_stream_url(cls, value: str) -> str:
+        return validate_camera_stream_url(value, resolve_dns=False)
+
 
 class CameraUpdate(BaseModel):
     stream_url: str | None = None
     is_active: bool | None = None
+
+    @field_validator("stream_url")
+    @classmethod
+    def check_stream_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return validate_camera_stream_url(value, resolve_dns=False)
 
 
 class CameraResponse(BaseModel):

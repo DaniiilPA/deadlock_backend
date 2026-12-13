@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime
+from typing import Literal
 from pydantic import BaseModel, ConfigDict
 
 
@@ -16,7 +17,7 @@ class ProjectUpdate(BaseModel):
 
 class ProjectAssignmentCreate(BaseModel):
     user_id: str
-    role_in_project: str 
+    role_in_project: Literal["foreman", "engineer"]
 
 
 class ProjectAssignmentResponse(BaseModel):

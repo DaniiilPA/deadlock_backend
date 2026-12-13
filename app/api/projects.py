@@ -1,5 +1,5 @@
 import uuid
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import (
@@ -53,8 +53,8 @@ async def list_projects(
     alert_level: str | None = None,
     special_status: str | None = None,
     type_id: uuid.UUID | None = None,
-    limit: int = 50,
-    offset: int = 0,
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
     service: ProjectService = Depends(get_project_service),
     current_user: User = Depends(get_current_user),
 ):

@@ -1,6 +1,7 @@
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -11,9 +12,9 @@ from app.core.security import (
     UnauthorizedException,
     create_access_token,
     generate_raw_refresh_token,
-    hash_password,
+    hash_password_async,
     hash_token,
-    verify_password,
+    verify_password_async,
 )
 from app.db.models import RefreshToken, User
 from app.repositories.token_repo import RefreshTokenRepository
@@ -43,6 +44,10 @@ class AuthService:
         self._session = session
         self._user_repo = user_repo or UserRepository(session)
         self._token_repo = token_repo or RefreshTokenRepository(session)
+
+    @staticmethod
+    def _normalize_email(email: str) -> str:
+        return email.strip().lower()
 
     async def _issue_tokens(
         self,
@@ -74,19 +79,24 @@ class AuthService:
         ip_address: str | None,
         user_agent: str | None,
     ) -> AuthResult:
-        # Проверяем занятость email (включая удаленных, если email unique в базе)
-        if await self._user_repo.get_by_email(data.email, include_deleted=True):
+        normalized_email = self._normalize_email(data.email)
+        if await self._user_repo.get_by_email(normalized_email, include_deleted=True):
             raise EmailAlreadyExistsException()
 
+        password_hash = await hash_password_async(data.password)
         user = User(
-            email=data.email,
-            password_hash=hash_password(data.password),
-            first_name=data.first_name,
-            last_name=data.last_name,
+            email=normalized_email,
+            password_hash=password_hash,
+            first_name=data.first_name.strip(),
+            last_name=data.last_name.strip(),
             roles=["user"],
         )
         self._user_repo.add(user)
-        await self._session.flush()
+        try:
+            await self._session.flush()
+        except IntegrityError as exc:
+            await self._session.rollback()
+            raise EmailAlreadyExistsException() from exc
 
         tokens = await self._issue_tokens(user, ip_address, user_agent)
         await self._session.commit()
@@ -99,8 +109,9 @@ class AuthService:
         ip_address: str | None,
         user_agent: str | None,
     ) -> AuthResult:
-        user = await self._user_repo.get_by_email(data.email)
-        if not user or not verify_password(data.password, user.password_hash):
+        normalized_email = self._normalize_email(data.email)
+        user = await self._user_repo.get_by_email(normalized_email)
+        if not user or not await verify_password_async(data.password, user.password_hash):
             raise InvalidCredentialsException()
 
         tokens = await self._issue_tokens(user, ip_address, user_agent)
@@ -133,7 +144,6 @@ class AuthService:
             await self._session.commit()
             raise UnauthorizedException("Пользователь деактивирован")
 
-        # Удаляем старый токен и создаем новый
         await self._token_repo.delete(token_record)
         tokens = await self._issue_tokens(user, ip_address, user_agent)
         await self._session.commit()
@@ -155,15 +165,16 @@ class AuthService:
         if not user:
             raise UnauthorizedException("Пользователь не найден или деактивирован")
         return user
-    
-    async def update_user_roles(self, email: str, new_roles: list[str]) -> User:
-        user = await self._user_repo.get_by_email(email)
-        if not user:
-            raise EntityNotFoundException(f"Пользователь с email {email} не найден")
 
-        user.roles = new_roles
+    async def update_user_roles(self, email: str, new_roles: list[str]) -> User:
+        normalized_email = self._normalize_email(email)
+        user = await self._user_repo.get_by_email(normalized_email)
+        if not user:
+            raise EntityNotFoundException(f"Пользователь с email {normalized_email} не найден")
+
+        user.roles = list(new_roles)
         await self._session.commit()
         return user
-    
+
     async def list_users(self) -> list[User]:
         return list(await self._user_repo.list_all_active())
