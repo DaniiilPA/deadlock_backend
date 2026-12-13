@@ -253,3 +253,52 @@ async def test_get_current_special_status_raises_404_for_missing_project(
     )
     assert resp.status_code == 404
     assert resp.json()["error"]["code"] == "PROJECT_NOT_FOUND"
+
+
+@pytest.mark.integration
+async def test_alert_repo_for_update_refreshes_stale_identity_map(
+    db_session, make_user
+):
+    from sqlalchemy import text
+    from app.repositories.alert_repo import AlertRepository
+
+    admin = await make_user(roles=["admin"])
+    engineer = await make_user(roles=["engineer"])
+    project = await _create_active_project(db_session, admin.id, engineer.id)
+
+    service = AlertService(db_session)
+    alert = await service.sync_violations(
+        project.id,
+        [
+            AlertTriggerRequest(
+                project_id=project.id,
+                severity="RED",
+                trigger_type="EQUIPMENT_DEFICIT",
+                details={"message": "Тест identity_map"},
+            )
+        ],
+    )
+    assert alert is not None
+
+    repo = AlertRepository(db_session)
+    # Pre-load both objects into session.identity_map (simulating initial read before lock)
+    cached_alert = await repo.get_alert_by_id(alert.id)
+    cached_project = await repo.get_project_by_id(project.id)
+    assert cached_alert is not None and cached_alert.status == "OPEN"
+    assert cached_project is not None and cached_project.current_alert_level == "RED"
+
+    # Mutate both rows directly via SQL (bypassing ORM identity_map, simulating concurrent commit)
+    await db_session.execute(
+        text("UPDATE alerts SET status = 'RESOLVED' WHERE id = :aid"),
+        {"aid": alert.id},
+    )
+    await db_session.execute(
+        text("UPDATE projects SET current_alert_level = 'GREEN' WHERE id = :pid"),
+        {"pid": project.id},
+    )
+
+    # for_update=True must use populate_existing=True and overwrite stale identity_map attributes
+    reloaded_project = await repo.get_project_by_id(project.id, for_update=True)
+    reloaded_alert = await repo.get_alert_by_id(alert.id, for_update=True)
+    assert reloaded_project is not None and reloaded_project.current_alert_level == "GREEN"
+    assert reloaded_alert is not None and reloaded_alert.status == "RESOLVED"

@@ -32,7 +32,9 @@ class AlertRepository:
             )
         )
         if for_update:
-            query = query.with_for_update(of=Alert)
+            query = query.with_for_update(of=Alert).execution_options(
+                populate_existing=True
+            )
         return await self._session.scalar(query)
 
     async def get_open_alert_by_trigger(
@@ -93,14 +95,14 @@ class AlertRepository:
     async def get_alerts_ready_to_escalate(self, now: datetime) -> Sequence[Alert]:
         query = (
             select(Alert)
-            .options(joinedload(Alert.project))
             .where(
                 Alert.status == "OPEN",
                 Alert.escalate_at.is_not(None),
                 Alert.escalate_at <= now,
             )
+            .order_by(Alert.project_id.asc(), Alert.id.asc())
         )
-        return (await self._session.scalars(query)).unique().all()
+        return (await self._session.scalars(query)).all()
 
     async def get_open_alerts_by_project(
         self, project_id: uuid.UUID, exclude_alert_id: uuid.UUID | None = None
@@ -121,7 +123,12 @@ class AlertRepository:
         self, project_id: uuid.UUID, *, for_update: bool = False
     ) -> Project | None:
         if for_update:
-            query = select(Project).where(Project.id == project_id).with_for_update()
+            query = (
+                select(Project)
+                .where(Project.id == project_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
             return await self._session.scalar(query)
         return await self._session.get(Project, project_id)
 

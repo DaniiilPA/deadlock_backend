@@ -74,10 +74,13 @@ async def test_healthcheck_returns_200_ok(client):
 async def test_public_static_mount_is_removed(client):
     storage_dir = Path(settings.STORAGE_DIR)
     storage_dir.mkdir(parents=True, exist_ok=True)
-    (storage_dir / "leak.jpg").write_bytes(b"secret-frame")
-
-    resp = await client.get("/static/leak.jpg")
-    assert resp.status_code == 404
+    leak_file = storage_dir / "leak.jpg"
+    leak_file.write_bytes(b"secret-frame")
+    try:
+        resp = await client.get("/static/leak.jpg")
+        assert resp.status_code == 404
+    finally:
+        leak_file.unlink(missing_ok=True)
 
 
 @pytest.mark.integration
