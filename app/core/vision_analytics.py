@@ -2,17 +2,52 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 import math
 from typing import Any
 import uuid
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.core.utils import ensure_utc
 from app.schemas.alerts import AlertTriggerRequest
 
-STATIC_EQUIPMENT_CLASSES: frozenset[str] = frozenset({"mobile_crane", "tower_crane"})
+STATIC_EQUIPMENT_CLASSES: frozenset[str] = frozenset({
+    "mobile_crane",
+    "tower_crane",
+    "concrete_pump",
+})
 TRUCK_PAIR_CLASSES: tuple[str, ...] = ("dump_truck", "truck")
 ASPECT_RATIO_IDLE_TOLERANCE: float = 0.05
+
+
+def is_night_work_hours(
+    now: datetime,
+    *,
+    site_timezone: str = "Europe/Moscow",
+    work_day_start_hour: int = 7,
+    work_day_end_hour: int = 22,
+) -> bool:
+    """Return True when `now` falls outside the site's permitted working hours.
+
+    When `work_day_start_hour == work_day_end_hour`, 24/7 operation is assumed (always False).
+    """
+    if work_day_start_hour == work_day_end_hour:
+        return False
+
+    now_utc = ensure_utc(now)
+    if now_utc is None:
+        return False
+
+    try:
+        tz = ZoneInfo(site_timezone)
+    except (ZoneInfoNotFoundError, KeyError, ValueError):
+        tz = timezone.utc
+
+    local_hour = now_utc.astimezone(tz).hour
+    if work_day_start_hour < work_day_end_hour:
+        return local_hour < work_day_start_hour or local_hour >= work_day_end_hour
+    # Overnight permitted shift (e.g., 20:00 -> 06:00)
+    return work_day_end_hour <= local_hour < work_day_start_hour
 
 
 @dataclass(slots=True, frozen=True)
@@ -30,6 +65,7 @@ class FrameSnapshot:
 class MotionCounts:
     active_by_class: dict[str, int]
     idle_by_class: dict[str, int]
+    moving_by_class: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(slots=True, frozen=True)
@@ -45,6 +81,7 @@ class ProjectWindowAnalysis:
     equipment_summary: dict[str, Any]
     candidate_violations: list[AlertTriggerRequest]
     notes: str
+    idle_window_start_by_class: dict[str, datetime] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -222,6 +259,7 @@ def analyze_camera_motion(
 
     active_by_class: dict[str, int] = {}
     idle_by_class: dict[str, int] = {}
+    moving_by_class: dict[str, int] = {}
     min_required_steps = max(1, (total_steps + 1) // 2)
 
     # Classify tracked vehicles still present on the final frame
@@ -229,28 +267,37 @@ def analyze_camera_motion(
         if not track.matched_on_last:
             continue
 
-        if track.cls_name in STATIC_EQUIPMENT_CLASSES:
-            active_by_class[track.cls_name] = active_by_class.get(track.cls_name, 0) + 1
-            continue
-
         motion_threshold = max(float(idle_pixel_threshold), 0.04 * min(track.origin_w, track.origin_h))
         ar_diff = abs(track.last_ar - track.origin_ar) / track.origin_ar
-
-        if (
+        is_stationary = (
             track.matched_steps >= min_required_steps
             and track.max_displacement < motion_threshold
             and ar_diff < ASPECT_RATIO_IDLE_TOLERANCE
-        ):
+        )
+
+        if track.cls_name in STATIC_EQUIPMENT_CLASSES:
+            active_by_class[track.cls_name] = active_by_class.get(track.cls_name, 0) + 1
+            if not is_stationary:
+                moving_by_class[track.cls_name] = moving_by_class.get(track.cls_name, 0) + 1
+            continue
+
+        if is_stationary:
             idle_by_class[track.cls_name] = idle_by_class.get(track.cls_name, 0) + 1
         else:
             active_by_class[track.cls_name] = active_by_class.get(track.cls_name, 0) + 1
+            moving_by_class[track.cls_name] = moving_by_class.get(track.cls_name, 0) + 1
 
-    # Vehicles unmatched on the final frame (fast-moving or newly arrived) count once as active
+    # Vehicles unmatched on the final frame (fast-moving or newly arrived) count once as active & moving
     for d_idx, det in enumerate(parsed_frames[-1]):
         if d_idx not in matched_last_det_indices:
             active_by_class[det.cls_name] = active_by_class.get(det.cls_name, 0) + 1
+            moving_by_class[det.cls_name] = moving_by_class.get(det.cls_name, 0) + 1
 
-    return MotionCounts(active_by_class=active_by_class, idle_by_class=idle_by_class)
+    return MotionCounts(
+        active_by_class=active_by_class,
+        idle_by_class=idle_by_class,
+        moving_by_class=moving_by_class,
+    )
 
 
 def deduplicate_equipment_across_cameras(
@@ -326,6 +373,30 @@ def deduplicate_equipment_across_cameras(
     return unique_counts
 
 
+def _find_latest_frame_for_cameras(
+    frames: Sequence[FrameSnapshot],
+    camera_ids: set[str],
+) -> uuid.UUID | None:
+    if camera_ids:
+        for frame in reversed(frames):
+            if frame.camera_id in camera_ids:
+                return frame.frame_id
+    return frames[-1].frame_id if frames else None
+
+
+def _find_latest_frame_with_classes(
+    frames: Sequence[FrameSnapshot],
+    target_classes: set[str],
+    ml_class_to_code: Mapping[str, str] | None,
+) -> uuid.UUID | None:
+    if target_classes:
+        for frame in reversed(frames):
+            for det in frame.detections:
+                if normalize_class_name(det.get("class"), ml_class_to_code) in target_classes:
+                    return frame.frame_id
+    return frames[-1].frame_id if frames else None
+
+
 def analyze_project_window(
     *,
     project_id: uuid.UUID,
@@ -344,6 +415,12 @@ def analyze_project_window(
     deficit_escalation_hours: int = 12,
     idle_escalation_hours: int = 24,
     mismatch_escalation_hours: int = 8,
+    min_idle_duration_sec: int = 0,
+    idle_duration_by_class: Mapping[str, float] | None = None,
+    work_day_start_hour: int = 7,
+    work_day_end_hour: int = 22,
+    site_timezone: str = "Europe/Moscow",
+    enforce_work_hours: bool = True,
 ) -> ProjectWindowAnalysis:
     """Pure functional evaluation of a project's frame window -> equipment counts & alert candidates."""
     effective_deficit_hours = (
@@ -368,8 +445,13 @@ def analyze_project_window(
 
     raw_active: dict[str, int] = {}
     raw_idle: dict[str, int] = {}
+    raw_moving: dict[str, int] = {}
+    moving_camera_ids: set[str] = set()
+    idle_camera_ids_by_class: dict[str, set[str]] = {}
+    window_span_by_class: dict[str, float] = {}
+    idle_window_start_by_class: dict[str, datetime] = {}
 
-    for cam_frames in frames_by_cam.values():
+    for cam_id, cam_frames in frames_by_cam.items():
         if len(cam_frames) < 2:
             continue
         motion = analyze_camera_motion(
@@ -377,10 +459,30 @@ def analyze_project_window(
             idle_pixel_threshold=idle_pixel_threshold,
             ml_class_to_code=ml_class_to_code,
         )
+        first_ts = ensure_utc(cam_frames[0].captured_at)
+        last_ts = ensure_utc(cam_frames[-1].captured_at)
+        cam_span_sec = (
+            max((last_ts - first_ts).total_seconds(), 0.0)
+            if first_ts is not None and last_ts is not None
+            else 0.0
+        )
+
+        if motion.moving_by_class:
+            moving_camera_ids.add(cam_id)
         for cls_name, cnt in motion.active_by_class.items():
             raw_active[cls_name] = raw_active.get(cls_name, 0) + cnt
+        for cls_name, cnt in motion.moving_by_class.items():
+            raw_moving[cls_name] = raw_moving.get(cls_name, 0) + cnt
         for cls_name, cnt in motion.idle_by_class.items():
             raw_idle[cls_name] = raw_idle.get(cls_name, 0) + cnt
+            idle_camera_ids_by_class.setdefault(cls_name, set()).add(cam_id)
+            window_span_by_class[cls_name] = max(
+                window_span_by_class.get(cls_name, 0.0), cam_span_sec
+            )
+            if first_ts is not None:
+                prev_start = idle_window_start_by_class.get(cls_name)
+                if prev_start is None or first_ts < prev_start:
+                    idle_window_start_by_class[cls_name] = first_ts
 
     detected_unique_counts = deduplicate_equipment_across_cameras(
         frames_by_cam,
@@ -391,23 +493,29 @@ def analyze_project_window(
     # Always reconcile motion counts so active + idle <= detected_unique for every class
     active_by_class: dict[str, int] = {}
     idle_by_class: dict[str, int] = {}
-    all_motion_classes = set(raw_active.keys()) | set(raw_idle.keys())
+    moving_by_class: dict[str, int] = {}
+    all_motion_classes = set(raw_active.keys()) | set(raw_idle.keys()) | set(raw_moving.keys())
     for cls_name in all_motion_classes:
         a_cnt = raw_active.get(cls_name, 0)
         i_cnt = raw_idle.get(cls_name, 0)
+        m_cnt = raw_moving.get(cls_name, 0)
         unique_cnt = detected_unique_counts.get(cls_name, 0)
 
         if unique_cnt <= 0:
-            a_cnt, i_cnt = 0, 0
-        elif (a_cnt + i_cnt) > unique_cnt:
-            capped_active = min(a_cnt, unique_cnt)
-            capped_idle = min(i_cnt, unique_cnt - capped_active)
-            a_cnt, i_cnt = capped_active, capped_idle
+            a_cnt, i_cnt, m_cnt = 0, 0, 0
+        else:
+            if (a_cnt + i_cnt) > unique_cnt:
+                capped_active = min(a_cnt, unique_cnt)
+                capped_idle = min(i_cnt, unique_cnt - capped_active)
+                a_cnt, i_cnt = capped_active, capped_idle
+            m_cnt = min(m_cnt, unique_cnt)
 
         if a_cnt > 0:
             active_by_class[cls_name] = a_cnt
         if i_cnt > 0:
             idle_by_class[cls_name] = i_cnt
+        if m_cnt > 0:
+            moving_by_class[cls_name] = m_cnt
 
     # Domain rule: trucks waiting next to an active excavator are loading, not idle
     if active_by_class.get("excavator", 0) > 0:
@@ -418,6 +526,7 @@ def analyze_project_window(
 
     total_active = sum(active_by_class.values())
     total_idle = sum(idle_by_class.values())
+    total_moving = sum(moving_by_class.values())
     total_unique = sum(detected_unique_counts.values())
 
     req_map = {
@@ -444,7 +553,7 @@ def analyze_project_window(
     unauthorized_equipment = sorted(
         det
         for det in detected_unique_counts
-        if det not in req_map and det not in allowed_set
+        if det != "unknown" and det not in req_map and det not in allowed_set
     )
 
     surplus_equipment: dict[str, int] = {}
@@ -455,131 +564,194 @@ def analyze_project_window(
 
     now_utc = ensure_utc(now)
     stage_start_utc = ensure_utc(stage_base_start)
-    is_work_off_schedule = (
+    is_night_hours = (
+        is_night_work_hours(
+            now_utc,
+            site_timezone=site_timezone,
+            work_day_start_hour=work_day_start_hour,
+            work_day_end_hour=work_day_end_hour,
+        )
+        if (enforce_work_hours and now_utc is not None)
+        else False
+    )
+    is_work_before_stage_start = (
         stage_status == "PLANNED"
         and now_utc is not None
         and stage_start_utc is not None
         and now_utc < stage_start_utc
-        and total_active > 0
+        and total_moving > 0
     )
 
+    # Filter idle classes by flexible min_idle_duration_sec (supports both 30s showcase & 30m production)
+    alertable_idle_by_class: dict[str, int] = {}
+    for cls_name, cnt in idle_by_class.items():
+        observed_sec = max(
+            window_span_by_class.get(cls_name, 0.0),
+            float((idle_duration_by_class or {}).get(cls_name, 0.0)),
+        )
+        if min_idle_duration_sec <= 0 or observed_sec >= float(min_idle_duration_sec):
+            alertable_idle_by_class[cls_name] = cnt
+
     last_frame_id = frames[-1].frame_id if frames else None
+    moving_frame_id = _find_latest_frame_for_cameras(frames, moving_camera_ids)
     candidate_violations: list[AlertTriggerRequest] = []
 
-    if is_work_off_schedule and stage_start_utc is not None:
-        candidate_violations.append(
-            AlertTriggerRequest(
-                project_id=project_id,
-                schedule_id=schedule_id,
-                severity="RED",
-                trigger_type="WORK_OFF_SCHEDULE",
-                trigger_frame_id=last_frame_id,
-                details={
-                    "message": (
-                        f"Обнаружена работа техники ({total_active} ед.) "
-                        f"до планового старта этапа "
-                        f"(план: {stage_start_utc.strftime('%d.%m.%Y')})"
-                    )
-                },
+    if is_night_hours:
+        # During night / non-working hours: no deficit or idle alerts, only RED alert for actually moving equipment
+        if total_moving > 0:
+            candidate_violations.append(
+                AlertTriggerRequest(
+                    project_id=project_id,
+                    schedule_id=schedule_id,
+                    severity="RED",
+                    trigger_type="WORK_OFF_SCHEDULE",
+                    trigger_frame_id=moving_frame_id,
+                    details={
+                        "message": (
+                            f"Зафиксирована работа техники ({total_moving} ед.) "
+                            f"в ночные/нерабочие часы "
+                            f"({work_day_end_hour:02d}:00–{work_day_start_hour:02d}:00, {site_timezone})"
+                        ),
+                        "reason": "NIGHT_HOURS",
+                        "active_equipment": moving_by_class,
+                        "active_count": total_moving,
+                        "work_day_start_hour": work_day_start_hour,
+                        "work_day_end_hour": work_day_end_hour,
+                        "site_timezone": site_timezone,
+                    },
+                )
             )
-        )
+    elif stage_status == "PLANNED":
+        # Before stage starts: never fire EQUIPMENT_DEFICIT, only RED alert if equipment is actively moving
+        if is_work_before_stage_start and stage_start_utc is not None:
+            candidate_violations.append(
+                AlertTriggerRequest(
+                    project_id=project_id,
+                    schedule_id=schedule_id,
+                    severity="RED",
+                    trigger_type="WORK_OFF_SCHEDULE",
+                    trigger_frame_id=moving_frame_id,
+                    details={
+                        "message": (
+                            f"Обнаружена работа техники ({total_moving} ед.) "
+                            f"до планового старта этапа "
+                            f"(план: {stage_start_utc.strftime('%d.%m.%Y')})"
+                        ),
+                        "reason": "BEFORE_STAGE_START",
+                        "active_equipment": moving_by_class,
+                    },
+                )
+            )
+    else:
+        # Active stage (IN_PROGRESS / DELAYED) during working hours
+        if missing_equipment and is_critical_path:
+            missing_text = ", ".join(
+                f"{t} (не хватает {info['missing']} шт.)"
+                for t, info in missing_equipment.items()
+            )
+            candidate_violations.append(
+                AlertTriggerRequest(
+                    project_id=project_id,
+                    schedule_id=schedule_id,
+                    severity="RED",
+                    trigger_type="EQUIPMENT_DEFICIT",
+                    trigger_frame_id=last_frame_id,
+                    escalation_hours=None,
+                    details={
+                        "message": f"Критический дефицит техники: {missing_text}",
+                        "missing_equipment": missing_equipment,
+                        "is_critical_path": True,
+                    },
+                )
+            )
+        elif missing_equipment:
+            missing_text = ", ".join(
+                f"{t} (не хватает {info['missing']} шт.)"
+                for t, info in missing_equipment.items()
+            )
+            candidate_violations.append(
+                AlertTriggerRequest(
+                    project_id=project_id,
+                    schedule_id=schedule_id,
+                    severity="YELLOW",
+                    trigger_type="EQUIPMENT_DEFICIT",
+                    trigger_frame_id=last_frame_id,
+                    escalation_hours=effective_deficit_hours,
+                    details={
+                        "message": f"Дефицит техники на этапе: {missing_text}",
+                        "missing_equipment": missing_equipment,
+                        "is_critical_path": False,
+                    },
+                )
+            )
 
-    if missing_equipment and is_critical_path:
-        missing_text = ", ".join(
-            f"{t} (не хватает {info['missing']} шт.)"
-            for t, info in missing_equipment.items()
-        )
-        candidate_violations.append(
-            AlertTriggerRequest(
-                project_id=project_id,
-                schedule_id=schedule_id,
-                severity="RED",
-                trigger_type="EQUIPMENT_DEFICIT",
-                trigger_frame_id=last_frame_id,
-                escalation_hours=None,
-                details={
-                    "message": f"Критический дефицит техники: {missing_text}",
-                    "missing_equipment": missing_equipment,
-                    "is_critical_path": True,
-                },
+        if alertable_idle_by_class:
+            idle_cam_ids: set[str] = set()
+            for cls_name in alertable_idle_by_class:
+                idle_cam_ids.update(idle_camera_ids_by_class.get(cls_name, set()))
+            idle_frame_id = _find_latest_frame_for_cameras(frames, idle_cam_ids)
+            alertable_total_idle = sum(alertable_idle_by_class.values())
+            idle_list_str = ", ".join(
+                f"{cls_name} ({cnt} шт.)"
+                for cls_name, cnt in sorted(alertable_idle_by_class.items())
             )
-        )
-    elif missing_equipment:
-        missing_text = ", ".join(
-            f"{t} (не хватает {info['missing']} шт.)"
-            for t, info in missing_equipment.items()
-        )
-        candidate_violations.append(
-            AlertTriggerRequest(
-                project_id=project_id,
-                schedule_id=schedule_id,
-                severity="YELLOW",
-                trigger_type="EQUIPMENT_DEFICIT",
-                trigger_frame_id=last_frame_id,
-                escalation_hours=effective_deficit_hours,
-                details={
-                    "message": f"Дефицит техники на этапе: {missing_text}",
-                    "missing_equipment": missing_equipment,
-                    "is_critical_path": False,
-                },
+            candidate_violations.append(
+                AlertTriggerRequest(
+                    project_id=project_id,
+                    schedule_id=schedule_id,
+                    severity="YELLOW",
+                    trigger_type="EQUIPMENT_IDLE",
+                    trigger_frame_id=idle_frame_id,
+                    escalation_hours=effective_idle_hours,
+                    details={
+                        "message": f"Зафиксирован технологический простой техники: {idle_list_str}",
+                        "idle_equipment": alertable_idle_by_class,
+                        "total_idle_count": alertable_total_idle,
+                    },
+                )
             )
-        )
 
-    if total_idle > 0:
-        idle_list_str = ", ".join(
-            f"{cls_name} ({cnt} шт.)" for cls_name, cnt in sorted(idle_by_class.items())
-        )
-        candidate_violations.append(
-            AlertTriggerRequest(
-                project_id=project_id,
-                schedule_id=schedule_id,
-                severity="YELLOW",
-                trigger_type="EQUIPMENT_IDLE",
-                trigger_frame_id=last_frame_id,
-                escalation_hours=effective_idle_hours,
-                details={
-                    "message": f"Зафиксирован технологический простой техники: {idle_list_str}",
-                    "idle_equipment": idle_by_class,
-                    "total_idle_count": total_idle,
-                },
+        if unauthorized_equipment:
+            mismatch_frame_id = _find_latest_frame_with_classes(
+                frames, set(unauthorized_equipment), ml_class_to_code
             )
-        )
+            unauth_str = ", ".join(f"«{t}»" for t in unauthorized_equipment)
+            candidate_violations.append(
+                AlertTriggerRequest(
+                    project_id=project_id,
+                    schedule_id=schedule_id,
+                    severity="YELLOW",
+                    trigger_type="EQUIPMENT_MISMATCH",
+                    trigger_frame_id=mismatch_frame_id,
+                    escalation_hours=effective_mismatch_hours,
+                    details={
+                        "message": f"На объекте зафиксирована лишняя техника: {unauth_str}",
+                        "unauthorized_types": unauthorized_equipment,
+                    },
+                )
+            )
 
-    if unauthorized_equipment:
-        unauth_str = ", ".join(f"«{t}»" for t in unauthorized_equipment)
-        candidate_violations.append(
-            AlertTriggerRequest(
-                project_id=project_id,
-                schedule_id=schedule_id,
-                severity="YELLOW",
-                trigger_type="EQUIPMENT_MISMATCH",
-                trigger_frame_id=last_frame_id,
-                escalation_hours=effective_mismatch_hours,
-                details={
-                    "message": f"На объекте зафиксирована лишняя техника: {unauth_str}",
-                    "unauthorized_types": unauthorized_equipment,
-                },
+        if surplus_equipment:
+            surplus_frame_id = _find_latest_frame_with_classes(
+                frames, set(surplus_equipment.keys()), ml_class_to_code
             )
-        )
-
-    if surplus_equipment:
-        surplus_str = ", ".join(
-            f"{t} (+{cnt} шт.)" for t, cnt in surplus_equipment.items()
-        )
-        candidate_violations.append(
-            AlertTriggerRequest(
-                project_id=project_id,
-                schedule_id=schedule_id,
-                severity="YELLOW",
-                trigger_type="EQUIPMENT_SURPLUS",
-                trigger_frame_id=last_frame_id,
-                escalation_hours=effective_surplus_hours,
-                details={
-                    "message": f"Избыток техники сверх норматива: {surplus_str}",
-                    "surplus_equipment": surplus_equipment,
-                },
+            surplus_str = ", ".join(
+                f"{t} (+{cnt} шт.)" for t, cnt in surplus_equipment.items()
             )
-        )
+            candidate_violations.append(
+                AlertTriggerRequest(
+                    project_id=project_id,
+                    schedule_id=schedule_id,
+                    severity="YELLOW",
+                    trigger_type="EQUIPMENT_SURPLUS",
+                    trigger_frame_id=surplus_frame_id,
+                    escalation_hours=effective_surplus_hours,
+                    details={
+                        "message": f"Избыток техники сверх норматива: {surplus_str}",
+                        "surplus_equipment": surplus_equipment,
+                    },
+                )
+            )
 
     if any(v.severity == "RED" for v in candidate_violations):
         compliance_status = "VIOLATION"
@@ -608,4 +780,9 @@ def analyze_project_window(
         equipment_summary=equipment_summary,
         candidate_violations=candidate_violations,
         notes=notes,
+        idle_window_start_by_class={
+            cls_name: ts
+            for cls_name, ts in idle_window_start_by_class.items()
+            if cls_name in idle_by_class
+        },
     )

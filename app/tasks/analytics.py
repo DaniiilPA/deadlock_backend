@@ -2,6 +2,7 @@ import asyncio
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 import logging
+import uuid
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -11,6 +12,7 @@ from app.core.vision_analytics import (
     FrameSnapshot,
     ProjectWindowAnalysis,
     analyze_project_window,
+    is_night_work_hours,
 )
 from app.db.models import (
     CameraFrameAnalysis,
@@ -27,6 +29,73 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] [ANA
 logger = logging.getLogger("analytics")
 
 
+class IdleDurationTracker:
+    """Tracks continuous per-(project, equipment_class) idle duration across analytics ticks
+    so long production idle thresholds (e.g. 30m) work even when raw JPEGs rotate every 5m."""
+
+    def __init__(self) -> None:
+        # (project_id, cls_name) -> (idle_started_at, last_seen_at)
+        self._state: dict[tuple[uuid.UUID, str], tuple[datetime, datetime]] = {}
+
+    def get_durations(
+        self,
+        project_id: uuid.UUID,
+        now: datetime,
+        *,
+        max_gap_sec: float,
+    ) -> dict[str, float]:
+        durations: dict[str, float] = {}
+        stale_keys: list[tuple[uuid.UUID, str]] = []
+        for (pid, cls_name), (started_at, last_seen_at) in self._state.items():
+            if pid != project_id:
+                continue
+            gap = (now - last_seen_at).total_seconds()
+            if gap < 0 or gap > max_gap_sec:
+                stale_keys.append((pid, cls_name))
+                continue
+            durations[cls_name] = max((now - started_at).total_seconds(), 0.0)
+        for key in stale_keys:
+            self._state.pop(key, None)
+        return durations
+
+    def update(
+        self,
+        project_id: uuid.UUID,
+        idle_by_class: dict[str, int],
+        *,
+        window_start_by_class: dict[str, datetime] | None = None,
+        now: datetime,
+    ) -> None:
+        active_idle_classes = {cls_name for cls_name, cnt in idle_by_class.items() if cnt > 0}
+        to_remove = [
+            key
+            for key in self._state
+            if key[0] == project_id and key[1] not in active_idle_classes
+        ]
+        for key in to_remove:
+            self._state.pop(key, None)
+
+        starts = window_start_by_class or {}
+        for cls_name in active_idle_classes:
+            cls_start = min(starts.get(cls_name, now), now)
+            key = (project_id, cls_name)
+            prev = self._state.get(key)
+            if prev is None:
+                self._state[key] = (cls_start, now)
+            else:
+                self._state[key] = (min(prev[0], cls_start), now)
+
+    def clear(self, project_id: uuid.UUID | None = None) -> None:
+        if project_id is None:
+            self._state.clear()
+        else:
+            for key in [k for k in self._state if k[0] == project_id]:
+                self._state.pop(key, None)
+
+
+_default_idle_tracker = IdleDurationTracker()
+
+
 async def process_project_analytics(
     session: AsyncSession,
     project: Project,
@@ -38,13 +107,16 @@ async def process_project_analytics(
     schedule_service: ScheduleService | None = None,
     monitoring_service: MonitoringService | None = None,
     dictionary_service: DictionaryService | None = None,
+    idle_tracker: IdleDurationTracker | None = None,
 ) -> ProjectWindowAnalysis | None:
     """Analyze the latest frame window for one ACTIVE project, persist project-level
     interval analytics (`camera_id=None`), and sync alert violations."""
+    now = ensure_utc(now) or datetime.now(timezone.utc)
     alerts = alert_service or AlertService(session)
     schedules_svc = schedule_service or ScheduleService(session)
     monitoring = monitoring_service or MonitoringService(session)
     dict_svc = dictionary_service or DictionaryService(session)
+    tracker = idle_tracker if idle_tracker is not None else _default_idle_tracker
 
     # Always use the freshly synced schedules returned by ScheduleService
     schedules_sorted = await schedules_svc.sync_stage_statuses(project.id, now=now)
@@ -99,6 +171,9 @@ async def process_project_analytics(
         for r in current_stage.equipment_requirements
     }
 
+    max_gap_sec = float(max(cfg.analytics_interval_sec * 10, 120))
+    idle_durations = tracker.get_durations(project.id, now, max_gap_sec=max_gap_sec)
+
     analysis = analyze_project_window(
         project_id=project.id,
         schedule_id=current_stage.id,
@@ -113,6 +188,12 @@ async def process_project_analytics(
         reid_similarity_threshold=cfg.reid_similarity_threshold,
         ml_class_to_code=ml_class_to_code,
         yellow_to_red_timeout_hours=effective_settings.yellow_to_red_timeout_hours,
+        min_idle_duration_sec=cfg.min_idle_duration_sec,
+        idle_duration_by_class=idle_durations,
+        work_day_start_hour=effective_settings.work_day_start_hour,
+        work_day_end_hour=effective_settings.work_day_end_hour,
+        site_timezone=effective_settings.site_timezone,
+        enforce_work_hours=True,
     )
 
     await monitoring.record_project_interval_analytics(
@@ -129,8 +210,27 @@ async def process_project_analytics(
         commit=False,
     )
 
-    # sync_violations commits both the interval analytics record and alert mutations atomically
-    await alerts.sync_violations(project.id, analysis.candidate_violations)
+    night_now = is_night_work_hours(
+        now,
+        site_timezone=effective_settings.site_timezone,
+        work_day_start_hour=effective_settings.work_day_start_hour,
+        work_day_end_hour=effective_settings.work_day_end_hour,
+    )
+
+    # sync_violations commits both the interval analytics record and alert mutations atomically;
+    # during night hours preserve existing daytime YELLOW alerts so multi-day escalation timers survive overnight
+    await alerts.sync_violations(
+        project.id,
+        analysis.candidate_violations,
+        preserve_existing_yellow=night_now,
+    )
+
+    tracker.update(
+        project.id,
+        {} if (night_now or current_stage.status == "PLANNED") else analysis.idle_by_class,
+        window_start_by_class=analysis.idle_window_start_by_class,
+        now=now,
+    )
     return analysis
 
 
@@ -138,6 +238,8 @@ async def run_analytics_once(
     session: AsyncSession,
     cfg: WorkerRuntimeConfig,
     now: datetime | None = None,
+    *,
+    idle_tracker: IdleDurationTracker | None = None,
 ) -> int:
     """Process one analytics tick across all ACTIVE projects with per-project error isolation."""
     tick_now = ensure_utc(now) or datetime.now(timezone.utc)
@@ -179,6 +281,7 @@ async def run_analytics_once(
                 schedule_service=schedule_service,
                 monitoring_service=monitoring_service,
                 dictionary_service=dictionary_service,
+                idle_tracker=idle_tracker,
             )
             if result is not None:
                 processed += 1

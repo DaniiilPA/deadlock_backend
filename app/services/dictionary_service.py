@@ -9,6 +9,9 @@ from app.schemas.dictionaries import SystemSettingsUpdate
 DEFAULT_YELLOW_TO_RED_TIMEOUT_HOURS = 48
 DEFAULT_IDLE_THRESHOLD_MINUTES = 30
 DEFAULT_FRAME_RETENTION_DAYS = 7
+DEFAULT_WORK_DAY_START_HOUR = 7
+DEFAULT_WORK_DAY_END_HOUR = 22
+DEFAULT_SITE_TIMEZONE = "Europe/Moscow"
 
 
 class DictionaryService:
@@ -27,6 +30,9 @@ class DictionaryService:
             yellow_to_red_timeout_hours=DEFAULT_YELLOW_TO_RED_TIMEOUT_HOURS,
             idle_threshold_minutes=DEFAULT_IDLE_THRESHOLD_MINUTES,
             frame_retention_days=DEFAULT_FRAME_RETENTION_DAYS,
+            work_day_start_hour=DEFAULT_WORK_DAY_START_HOUR,
+            work_day_end_hour=DEFAULT_WORK_DAY_END_HOUR,
+            site_timezone=DEFAULT_SITE_TIMEZONE,
         )
 
     async def list_project_types(self) -> list[ProjectType]:
@@ -56,6 +62,21 @@ class DictionaryService:
                 yellow_to_red_timeout_hours=data.yellow_to_red_timeout_hours,
                 idle_threshold_minutes=data.idle_threshold_minutes,
                 frame_retention_days=data.frame_retention_days,
+                work_day_start_hour=(
+                    data.work_day_start_hour
+                    if data.work_day_start_hour is not None
+                    else DEFAULT_WORK_DAY_START_HOUR
+                ),
+                work_day_end_hour=(
+                    data.work_day_end_hour
+                    if data.work_day_end_hour is not None
+                    else DEFAULT_WORK_DAY_END_HOUR
+                ),
+                site_timezone=(
+                    data.site_timezone
+                    if data.site_timezone is not None
+                    else DEFAULT_SITE_TIMEZONE
+                ),
             )
             self._repo.add(settings)
             try:
@@ -70,5 +91,11 @@ class DictionaryService:
         settings.yellow_to_red_timeout_hours = data.yellow_to_red_timeout_hours
         settings.idle_threshold_minutes = data.idle_threshold_minutes
         settings.frame_retention_days = data.frame_retention_days
+        if data.work_day_start_hour is not None:
+            settings.work_day_start_hour = data.work_day_start_hour
+        if data.work_day_end_hour is not None:
+            settings.work_day_end_hour = data.work_day_end_hour
+        if data.site_timezone is not None:
+            settings.site_timezone = data.site_timezone
         await self._session.commit()
         return settings

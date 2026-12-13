@@ -169,6 +169,15 @@ class SystemSetting(Base):
     frame_retention_days: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default=text("7"), default=7
     )
+    work_day_start_hour: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("7"), default=7
+    )
+    work_day_end_hour: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("22"), default=22
+    )
+    site_timezone: Mapped[str] = mapped_column(
+        String(64), nullable=False, server_default=text("'Europe/Moscow'"), default="Europe/Moscow"
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

@@ -15,7 +15,12 @@ def violation_priority(v: dict) -> int:
     return base + (10 if v.get("severity") == "RED" else 0)
 
 
-def reconcile_violations(old: list[dict], new: list[dict]) -> list[dict]:
+def reconcile_violations(
+    old: list[dict],
+    new: list[dict],
+    *,
+    preserve_existing_yellow: bool = False,
+) -> list[dict]:
     old_by_key = {
         (v.get("type"), v.get("schedule_id")): v for v in old
     }
@@ -32,6 +37,9 @@ def reconcile_violations(old: list[dict], new: list[dict]) -> list[dict]:
         merged = dict(nv)
         merged["created_at"] = prev.get("created_at", nv.get("created_at"))
         merged["yellow_escalated_at"] = prev.get("yellow_escalated_at")
+        # Preserve original evidence frame so 6s ticks don't overwrite it or pin 14k frames/day
+        if prev.get("frame_id") is not None:
+            merged["frame_id"] = prev["frame_id"]
         if prev.get("escalate_at") is not None:
             merged["escalate_at"] = prev["escalate_at"]
         if prev.get("severity") == "RED":
@@ -40,10 +48,15 @@ def reconcile_violations(old: list[dict], new: list[dict]) -> list[dict]:
             merged["escalate_at"] = None
         result.append(merged)
 
-    # Preserve unresolved RED violations until explicitly resolved by an engineer
+    # Preserve unresolved RED violations until explicitly resolved by an engineer;
+    # during night/non-working hours also preserve existing YELLOW violations so
+    # multi-day escalation timers are not reset overnight.
     for prev in old:
         key = (prev.get("type"), prev.get("schedule_id"))
-        if key not in seen_keys and prev.get("severity") == "RED":
+        if key in seen_keys:
+            continue
+        prev_sev = prev.get("severity")
+        if prev_sev == "RED" or (preserve_existing_yellow and prev_sev == "YELLOW"):
             result.append(dict(prev))
 
     return result

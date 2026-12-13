@@ -44,6 +44,15 @@ def _write_bytes_sync(target_path: str, payload: bytes) -> None:
         f.write(payload)
 
 
+def _is_supported_image_bytes(header: bytes) -> bool:
+    return (
+        header.startswith(b"\xff\xd8\xff")
+        or header.startswith(b"\x89PNG\r\n\x1a\n")
+        or (len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WEBP")
+        or header.startswith(b"BM")
+    )
+
+
 def _remove_file_quietly(target_path: str) -> None:
     try:
         os.remove(target_path)
@@ -76,6 +85,19 @@ async def fetch_camera_frame(client: httpx.AsyncClient, stream_url: str, target_
                 logger.warning("Камера %s вернула статус HTTP %d", stream_url, resp.status_code)
                 return False
 
+            content_type = (resp.headers.get("content-type") or "").split(";")[0].strip().lower()
+            if (
+                content_type
+                and not content_type.startswith("image/")
+                and content_type not in ("application/octet-stream", "binary/octet-stream")
+            ):
+                logger.warning(
+                    "Камера %s вернула не-изображение (Content-Type=%s)",
+                    stream_url,
+                    content_type,
+                )
+                return False
+
             content_length = resp.headers.get("content-length")
             if content_length and content_length.strip().isdigit():
                 if int(content_length.strip()) > MAX_FRAME_BYTES:
@@ -103,9 +125,18 @@ async def fetch_camera_frame(client: httpx.AsyncClient, stream_url: str, target_
                 logger.warning("Камера %s вернула пустое тело ответа", stream_url)
                 return False
 
+            if not _is_supported_image_bytes(bytes(buf[:16])):
+                logger.warning(
+                    "Камера %s вернула повреждённые или не-графические байты (header=%r)",
+                    stream_url,
+                    bytes(buf[:8]),
+                )
+                return False
+
         await asyncio.to_thread(_write_bytes_sync, target_path, bytes(buf))
         return True
     except Exception as e:
+        await asyncio.to_thread(_remove_file_quietly, target_path)
         logger.warning("Сбой связи с камерой %s: %s", stream_url, e)
         return False
 

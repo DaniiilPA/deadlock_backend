@@ -211,11 +211,27 @@ class ProjectService:
         settings = await self._repo.get_project_settings(project_id)
 
         if not settings:
+            inherited = await self._dict_service.get_global_settings()
             settings = SystemSetting(
                 project_id=project_id,
                 yellow_to_red_timeout_hours=data.yellow_to_red_timeout_hours,
                 idle_threshold_minutes=data.idle_threshold_minutes,
                 frame_retention_days=data.frame_retention_days,
+                work_day_start_hour=(
+                    data.work_day_start_hour
+                    if data.work_day_start_hour is not None
+                    else inherited.work_day_start_hour
+                ),
+                work_day_end_hour=(
+                    data.work_day_end_hour
+                    if data.work_day_end_hour is not None
+                    else inherited.work_day_end_hour
+                ),
+                site_timezone=(
+                    data.site_timezone
+                    if data.site_timezone is not None
+                    else inherited.site_timezone
+                ),
             )
             self._repo.add(settings)
             try:
@@ -230,6 +246,12 @@ class ProjectService:
         settings.yellow_to_red_timeout_hours = data.yellow_to_red_timeout_hours
         settings.idle_threshold_minutes = data.idle_threshold_minutes
         settings.frame_retention_days = data.frame_retention_days
+        if data.work_day_start_hour is not None:
+            settings.work_day_start_hour = data.work_day_start_hour
+        if data.work_day_end_hour is not None:
+            settings.work_day_end_hour = data.work_day_end_hour
+        if data.site_timezone is not None:
+            settings.site_timezone = data.site_timezone
         await self._session.commit()
         return settings
 

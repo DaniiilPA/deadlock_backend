@@ -114,7 +114,8 @@ async def test_multi_camera_analytics_and_live_summary_do_not_multiply_equipment
         db_session, admin.id
     )
 
-    now = datetime.now(timezone.utc)
+    # Deterministic daytime timestamp (12:00 UTC == 15:00 Europe/Moscow)
+    now = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)
     shared_vec = [0.9, 0.4, 0.1]
     monitoring = MonitoringService(db_session)
 
@@ -468,10 +469,10 @@ async def test_analytics_isolates_project_error_and_rolls_back_cleanly(
 
     orig_sync = AlertService.sync_violations
 
-    async def failing_sync(self, project_id, requests):
+    async def failing_sync(self, project_id, requests, **kwargs):
         if project_id == proj_a_id:
             raise RuntimeError("Simulated DB error on project A")
-        return await orig_sync(self, project_id, requests)
+        return await orig_sync(self, project_id, requests, **kwargs)
 
     cfg = WorkerRuntimeConfig(window_frames_count=10)
     with patch.object(AlertService, "sync_violations", failing_sync):

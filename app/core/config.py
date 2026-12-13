@@ -30,8 +30,10 @@ class Settings(BaseSettings):
     DATABASE_URL: str = "postgresql+asyncpg://user:password@localhost:5432/auth_db"
     TEST_DATABASE_URL: str = "postgresql+asyncpg://postgres:postgrespassword@localhost:5432/app_db_test"
 
-    # Хранилище, CORS и разрешённые внутренние хосты камер
+    # Хранилище, ML, CORS и разрешённые внутренние хосты камер
     STORAGE_DIR: str = "storage"
+    YOLO_MODEL_PATH: str = str(BASE_DIR / "best.pt")
+    ALLOW_MOCK_ML: bool = False
     ALLOWED_INTERNAL_CAMERA_HOSTS: list[str] = Field(
         default_factory=lambda: ["mock_camera", "localhost", "127.0.0.1"]
     )

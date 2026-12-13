@@ -220,6 +220,7 @@ class MonitoringService:
             idle_pixel_threshold=data.idle_pixel_threshold,
             reid_similarity_threshold=data.reid_similarity_threshold,
             frame_retention_minutes=data.frame_retention_minutes,
+            min_idle_duration_sec=data.min_idle_duration_sec,
         )
         await self._session.commit()
         return WorkerRuntimeConfig.model_validate(row)

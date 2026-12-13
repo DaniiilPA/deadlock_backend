@@ -63,7 +63,8 @@ def test_reconcile_violations_preserves_timestamps_and_sticky_red():
     assert deficit["severity"] == "RED"
     assert deficit["created_at"] == "2026-01-01T08:00:00+00:00"
     assert deficit["yellow_escalated_at"] == "2026-01-01T10:00:00+00:00"
-    assert deficit["frame_id"] == "frame-new"
+    # Original evidence frame is preserved so repeated 6s ticks don't pin every frame to disk
+    assert deficit["frame_id"] == "frame-old"
 
     assert idle["severity"] == "YELLOW"
     assert idle["created_at"] == "2026-01-01T12:00:00+00:00"
@@ -192,4 +193,4 @@ def test_reconcile_violations_preserves_original_escalate_at_deadline():
     assert len(merged) == 1
     assert merged[0]["created_at"] == "2026-01-01T08:00:00+00:00"
     assert merged[0]["escalate_at"] == "2026-01-02T08:00:00+00:00"
-    assert merged[0]["frame_id"] == "frame-2"
+    assert merged[0]["frame_id"] == "frame-1"

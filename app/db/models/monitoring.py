@@ -212,6 +212,9 @@ class WorkerConfig(Base):
     frame_retention_minutes: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default=text("5"), default=5
     )
+    min_idle_duration_sec: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("30"), default=30
+    )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

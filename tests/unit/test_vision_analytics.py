@@ -7,6 +7,7 @@ from app.core.vision_analytics import (
     analyze_project_window,
     cosine_similarity_safe,
     deduplicate_equipment_across_cameras,
+    is_night_work_hours,
     normalize_class_name,
 )
 
@@ -206,8 +207,8 @@ def test_analyze_project_window_maps_ml_classes_and_pairs_trucks_with_active_exc
 def test_analyze_project_window_triggers_all_violation_types_accurately():
     now = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
     pid, sid = uuid.uuid4(), uuid.uuid4()
-    # Stage is PLANNED in the future, critical path, requires 1 bulldozer,
-    # while 1 moving unauthorized concrete_mixer + 4 stationary road_rollers are on site.
+    # Active critical-path stage during working hours: missing bulldozer (RED deficit),
+    # 1 moving unauthorized concrete_mixer (mismatch), 4 stationary road_rollers (idle + surplus).
     frames = [
         FrameSnapshot(
             frame_id=uuid.uuid4(),
@@ -238,8 +239,8 @@ def test_analyze_project_window_triggers_all_violation_types_accurately():
     result = analyze_project_window(
         project_id=pid,
         schedule_id=sid,
-        stage_status="PLANNED",
-        stage_base_start=now + timedelta(days=5),
+        stage_status="IN_PROGRESS",
+        stage_base_start=now - timedelta(days=1),
         is_critical_path=True,
         required_equipment={"bulldozer": 1, "road_roller": 1},
         allowed_equipment=[],
@@ -251,13 +252,11 @@ def test_analyze_project_window_triggers_all_violation_types_accurately():
     by_type = {v.trigger_type: v for v in result.candidate_violations}
     assert result.compliance_status == "VIOLATION"
     assert set(by_type.keys()) == {
-        "WORK_OFF_SCHEDULE",
         "EQUIPMENT_DEFICIT",
         "EQUIPMENT_IDLE",
         "EQUIPMENT_MISMATCH",
         "EQUIPMENT_SURPLUS",
     }
-    assert by_type["WORK_OFF_SCHEDULE"].severity == "RED"
     assert by_type["EQUIPMENT_DEFICIT"].severity == "RED"
     assert by_type["EQUIPMENT_IDLE"].severity == "YELLOW"
     assert by_type["EQUIPMENT_MISMATCH"].severity == "YELLOW"
@@ -486,3 +485,253 @@ def test_yellow_to_red_timeout_hours_overrides_all_yellow_violations():
     for v in by_type.values():
         assert v.severity == "YELLOW"
         assert v.escalation_hours == 9
+
+
+def test_planned_stage_never_fires_deficit_and_fires_work_off_schedule_only_when_active():
+    now = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+    pid, sid = uuid.uuid4(), uuid.uuid4()
+
+    empty_frames = [
+        FrameSnapshot(uuid.uuid4(), "cam-1", now - timedelta(seconds=10), []),
+        FrameSnapshot(uuid.uuid4(), "cam-1", now, []),
+    ]
+    empty_res = analyze_project_window(
+        project_id=pid,
+        schedule_id=sid,
+        stage_status="PLANNED",
+        stage_base_start=now + timedelta(days=5),
+        is_critical_path=True,
+        required_equipment={"excavator": 2},
+        allowed_equipment=[],
+        frames=empty_frames,
+        now=now,
+    )
+    assert empty_res.compliance_status == "NORMAL"
+    assert empty_res.candidate_violations == []
+
+    active_frames = [
+        FrameSnapshot(uuid.uuid4(), "cam-1", now - timedelta(seconds=10), [_det(0, "excavator", [10, 10, 90, 90])]),
+        FrameSnapshot(uuid.uuid4(), "cam-1", now, [_det(0, "excavator", [80, 10, 160, 90])]),
+    ]
+    active_res = analyze_project_window(
+        project_id=pid,
+        schedule_id=sid,
+        stage_status="PLANNED",
+        stage_base_start=now + timedelta(days=5),
+        is_critical_path=True,
+        required_equipment={"excavator": 2},
+        allowed_equipment=[],
+        frames=active_frames,
+        now=now,
+    )
+    assert [v.trigger_type for v in active_res.candidate_violations] == ["WORK_OFF_SCHEDULE"]
+    assert active_res.candidate_violations[0].severity == "RED"
+    assert active_res.candidate_violations[0].details["reason"] == "BEFORE_STAGE_START"
+
+
+def test_night_work_hours_fires_red_work_off_schedule_and_suppresses_deficit_and_idle():
+    # 21:00 UTC == 00:00 Europe/Moscow (night, outside 07:00-22:00)
+    night_now = datetime(2026, 6, 1, 21, 0, tzinfo=timezone.utc)
+    assert is_night_work_hours(night_now, site_timezone="Europe/Moscow", work_day_start_hour=7, work_day_end_hour=22) is True
+    # 24/7 mode (start == end) is never night
+    assert is_night_work_hours(night_now, site_timezone="Europe/Moscow", work_day_start_hour=0, work_day_end_hour=0) is False
+
+    pid, sid = uuid.uuid4(), uuid.uuid4()
+
+    # Empty / stationary site at night -> NORMAL (no false RED deficit or YELLOW idle!)
+    quiet_frames = [
+        FrameSnapshot(uuid.uuid4(), "cam-1", night_now - timedelta(seconds=40), [_det(0, "excavator", [10, 10, 90, 90])]),
+        FrameSnapshot(uuid.uuid4(), "cam-1", night_now, [_det(0, "excavator", [11, 10, 91, 90])]),
+    ]
+    quiet_res = analyze_project_window(
+        project_id=pid,
+        schedule_id=sid,
+        stage_status="IN_PROGRESS",
+        stage_base_start=night_now - timedelta(days=1),
+        is_critical_path=True,
+        required_equipment={"excavator": 2, "bulldozer": 1},
+        allowed_equipment=[],
+        frames=quiet_frames,
+        now=night_now,
+        work_day_start_hour=7,
+        work_day_end_hour=22,
+        site_timezone="Europe/Moscow",
+    )
+    assert quiet_res.compliance_status == "NORMAL"
+    assert quiet_res.candidate_violations == []
+
+    # Active equipment at night -> RED WORK_OFF_SCHEDULE (reason=NIGHT_HOURS)
+    noisy_frames = [
+        FrameSnapshot(uuid.uuid4(), "cam-1", night_now - timedelta(seconds=10), [_det(0, "excavator", [10, 10, 90, 90])]),
+        FrameSnapshot(uuid.uuid4(), "cam-1", night_now, [_det(0, "excavator", [90, 10, 170, 90])]),
+    ]
+    noisy_res = analyze_project_window(
+        project_id=pid,
+        schedule_id=sid,
+        stage_status="IN_PROGRESS",
+        stage_base_start=night_now - timedelta(days=1),
+        is_critical_path=True,
+        required_equipment={"excavator": 2},
+        allowed_equipment=[],
+        frames=noisy_frames,
+        now=night_now,
+        work_day_start_hour=7,
+        work_day_end_hour=22,
+        site_timezone="Europe/Moscow",
+    )
+    assert noisy_res.compliance_status == "VIOLATION"
+    assert [v.trigger_type for v in noisy_res.candidate_violations] == ["WORK_OFF_SCHEDULE"]
+    assert noisy_res.candidate_violations[0].severity == "RED"
+    assert noisy_res.candidate_violations[0].details["reason"] == "NIGHT_HOURS"
+
+
+def test_concrete_pump_is_treated_as_static_active_equipment():
+    frames = [
+        [_det(0, "concrete_pump", [100, 100, 260, 260])],
+        [_det(0, "concrete_pump", [100, 100, 260, 260])],
+    ]
+    motion = analyze_camera_motion(frames, idle_pixel_threshold=15.0)
+    assert motion.active_by_class == {"concrete_pump": 1}
+    assert motion.idle_by_class == {}
+
+
+def test_min_idle_duration_sec_and_offending_camera_frame_attribution():
+    now = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+    pid, sid = uuid.uuid4(), uuid.uuid4()
+    cam1_frame_2 = uuid.uuid4()
+    cam2_frame_2 = uuid.uuid4()
+
+    # cam-1 sees stationary excavator + unauthorized crane over 15s; cam-2 is empty 1s later
+    frames = [
+        FrameSnapshot(
+            uuid.uuid4(),
+            "cam-1",
+            now - timedelta(seconds=16),
+            [_det(0, "excavator", [10, 10, 90, 90]), _det(1, "tower_crane", [200, 10, 300, 200])],
+        ),
+        FrameSnapshot(uuid.uuid4(), "cam-2", now - timedelta(seconds=15), []),
+        FrameSnapshot(
+            cam1_frame_2,
+            "cam-1",
+            now - timedelta(seconds=1),
+            [_det(0, "excavator", [11, 10, 91, 90]), _det(1, "tower_crane", [200, 10, 300, 200])],
+        ),
+        FrameSnapshot(cam2_frame_2, "cam-2", now, []),
+    ]
+
+    # With min_idle_duration_sec=30 and no persisted duration -> 15s < 30s -> NO EQUIPMENT_IDLE yet
+    short_res = analyze_project_window(
+        project_id=pid,
+        schedule_id=sid,
+        stage_status="IN_PROGRESS",
+        stage_base_start=now - timedelta(days=1),
+        is_critical_path=False,
+        required_equipment={"excavator": 1},
+        allowed_equipment=[],
+        frames=frames,
+        now=now,
+        min_idle_duration_sec=30,
+    )
+    short_by_type = {v.trigger_type: v for v in short_res.candidate_violations}
+    assert "EQUIPMENT_IDLE" not in short_by_type
+    # Mismatch frame must point to cam-1 (where tower_crane actually is), NOT cam-2 empty frame!
+    assert short_by_type["EQUIPMENT_MISMATCH"].trigger_frame_id == cam1_frame_2
+
+    # With persisted idle duration 35s >= 30s -> EQUIPMENT_IDLE triggers and points to cam-1!
+    long_res = analyze_project_window(
+        project_id=pid,
+        schedule_id=sid,
+        stage_status="IN_PROGRESS",
+        stage_base_start=now - timedelta(days=1),
+        is_critical_path=False,
+        required_equipment={"excavator": 1},
+        allowed_equipment=[],
+        frames=frames,
+        now=now,
+        min_idle_duration_sec=30,
+        idle_duration_by_class={"excavator": 35.0},
+    )
+    long_by_type = {v.trigger_type: v for v in long_res.candidate_violations}
+    assert "EQUIPMENT_IDLE" in long_by_type
+    assert long_by_type["EQUIPMENT_IDLE"].trigger_frame_id == cam1_frame_2
+
+
+def test_stationary_crane_and_concrete_pump_at_night_do_not_trigger_work_off_schedule():
+    """Regression: static equipment standing motionless at night or on PLANNED stages
+    must NOT trigger false RED WORK_OFF_SCHEDULE alerts; moving cranes must."""
+    night_now = datetime(2026, 6, 1, 21, 0, tzinfo=timezone.utc)  # 00:00 Europe/Moscow
+    pid, sid = uuid.uuid4(), uuid.uuid4()
+
+    stationary_static_frames = [
+        FrameSnapshot(
+            uuid.uuid4(),
+            "cam-1",
+            night_now - timedelta(seconds=10),
+            [
+                _det(0, "tower_crane", [100, 50, 260, 400]),
+                _det(1, "concrete_pump", [300, 200, 440, 320]),
+            ],
+        ),
+        FrameSnapshot(
+            uuid.uuid4(),
+            "cam-1",
+            night_now,
+            [
+                _det(0, "tower_crane", [101, 50, 261, 400]),
+                _det(1, "concrete_pump", [300, 201, 440, 321]),
+            ],
+        ),
+    ]
+    night_res = analyze_project_window(
+        project_id=pid,
+        schedule_id=sid,
+        stage_status="IN_PROGRESS",
+        stage_base_start=night_now - timedelta(days=1),
+        is_critical_path=True,
+        required_equipment={"tower_crane": 1},
+        allowed_equipment=[],
+        frames=stationary_static_frames,
+        now=night_now,
+    )
+    assert night_res.compliance_status == "NORMAL"
+    assert night_res.candidate_violations == []
+
+    # Same stationary tower_crane on PLANNED stage during daytime -> also NORMAL
+    day_now = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+    planned_frames = [
+        FrameSnapshot(uuid.uuid4(), "cam-1", day_now - timedelta(seconds=10), [_det(0, "tower_crane", [100, 50, 260, 400])]),
+        FrameSnapshot(uuid.uuid4(), "cam-1", day_now, [_det(0, "tower_crane", [100, 50, 260, 400])]),
+    ]
+    planned_res = analyze_project_window(
+        project_id=pid,
+        schedule_id=sid,
+        stage_status="PLANNED",
+        stage_base_start=day_now + timedelta(days=3),
+        is_critical_path=True,
+        required_equipment={"tower_crane": 1},
+        allowed_equipment=[],
+        frames=planned_frames,
+        now=day_now,
+    )
+    assert planned_res.compliance_status == "NORMAL"
+    assert planned_res.candidate_violations == []
+
+    # Moving mobile_crane at night -> RED WORK_OFF_SCHEDULE
+    moving_crane_frames = [
+        FrameSnapshot(uuid.uuid4(), "cam-1", night_now - timedelta(seconds=10), [_det(0, "mobile_crane", [100, 100, 220, 220])]),
+        FrameSnapshot(uuid.uuid4(), "cam-1", night_now, [_det(0, "mobile_crane", [180, 100, 300, 220])]),
+    ]
+    moving_res = analyze_project_window(
+        project_id=pid,
+        schedule_id=sid,
+        stage_status="IN_PROGRESS",
+        stage_base_start=night_now - timedelta(days=1),
+        is_critical_path=True,
+        required_equipment={"mobile_crane": 1},
+        allowed_equipment=[],
+        frames=moving_crane_frames,
+        now=night_now,
+    )
+    assert [v.trigger_type for v in moving_res.candidate_violations] == ["WORK_OFF_SCHEDULE"]
+    assert moving_res.candidate_violations[0].severity == "RED"
+    assert moving_res.candidate_violations[0].details["reason"] == "NIGHT_HOURS"

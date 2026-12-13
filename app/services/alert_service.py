@@ -26,6 +26,7 @@ from app.db.models import (
     User,
 )
 from app.repositories.alert_repo import AlertRepository
+from app.repositories.monitoring_repo import MonitoringRepository
 from app.repositories.project_repo import ProjectRepository
 from app.schemas import AlertResolveRequest, AlertTriggerRequest
 
@@ -36,10 +37,12 @@ class AlertService:
         session: AsyncSession,
         alert_repo: AlertRepository | None = None,
         project_repo: ProjectRepository | None = None,
+        monitoring_repo: MonitoringRepository | None = None,
     ) -> None:
         self._session = session
         self._repo = alert_repo or AlertRepository(session)
         self._project_repo = project_repo or ProjectRepository(session)
+        self._monitoring_repo = monitoring_repo or MonitoringRepository(session)
 
     @staticmethod
     def _parse_uuid_safe(value):
@@ -80,6 +83,20 @@ class AlertService:
             "details": data.details or {},
         }
 
+    def _collect_violation_frame_ids(
+        self,
+        violations: list[dict[str, Any]],
+        extra_frame_id: uuid.UUID | None = None,
+    ) -> list[uuid.UUID]:
+        ids: list[uuid.UUID] = []
+        if extra_frame_id is not None:
+            ids.append(extra_frame_id)
+        for v in violations:
+            fid = self._parse_uuid_safe(v.get("frame_id"))
+            if fid is not None:
+                ids.append(fid)
+        return list(dict.fromkeys(ids))
+
     def _apply_summary_to_alert(self, alert: Alert, summary: dict) -> None:
         alert.severity = summary["severity"]
         alert.trigger_type = summary["trigger_type"]
@@ -118,6 +135,8 @@ class AlertService:
         self,
         project_id: uuid.UUID,
         requests: list[AlertTriggerRequest],
+        *,
+        preserve_existing_yellow: bool = False,
     ) -> Alert | None:
         # Lock project row to serialize open-alert mutations and protect uq_open_alert_per_project
         project = await self._repo.get_project_by_id(project_id, for_update=True)
@@ -129,6 +148,9 @@ class AlertService:
         current = await self._repo.get_open_alert_by_project(project_id)
 
         if not new_violations:
+            if preserve_existing_yellow:
+                await self._session.commit()
+                return current
             if current and current.severity == "YELLOW":
                 current.status = "RESOLVED"
                 current.resolved_at = now
@@ -164,6 +186,12 @@ class AlertService:
                 details=alert_details,
             )
             self._repo.add(alert)
+            evidence_frame_ids = self._collect_violation_frame_ids(
+                new_violations, extra_frame_id=alert.trigger_frame_id
+            )
+            await self._monitoring_repo.mark_frames_saved_for_report(
+                project_id, evidence_frame_ids
+            )
 
             if project.current_special_status not in ("PURPLE", "ORANGE"):
                 if summary["severity"] == "RED":
@@ -177,12 +205,22 @@ class AlertService:
             return alert
 
         old_violations = [dict(v) for v in (current.details or {}).get("violations", [])]
-        merged = reconcile_violations(old_violations, new_violations)
+        merged = reconcile_violations(
+            old_violations,
+            new_violations,
+            preserve_existing_yellow=preserve_existing_yellow,
+        )
         summary = aggregate_summary(merged)
 
         current.details = {**(current.details or {}), "violations": merged}
         flag_modified(current, "details")
         self._apply_summary_to_alert(current, summary)
+        evidence_frame_ids = self._collect_violation_frame_ids(
+            merged, extra_frame_id=current.trigger_frame_id
+        )
+        await self._monitoring_repo.mark_frames_saved_for_report(
+            project_id, evidence_frame_ids
+        )
 
         if project.current_special_status not in ("PURPLE", "ORANGE"):
             await self._session.flush()
@@ -289,13 +327,28 @@ class AlertService:
 
         now = datetime.now(timezone.utc)
 
-        evidence_ids: set[uuid.UUID] = set(data.evidence_frame_ids or [])
-        for v in (alert.details or {}).get("violations", []):
-            fid = self._parse_uuid_safe(v.get("frame_id"))
-            if fid:
-                evidence_ids.add(fid)
-        if alert.trigger_frame_id:
-            evidence_ids.add(alert.trigger_frame_id)
+        requested_evidence_ids = list(dict.fromkeys(data.evidence_frame_ids or []))
+        if requested_evidence_ids:
+            existing_ids = await self._monitoring_repo.get_existing_frame_ids_for_project(
+                project.id, requested_evidence_ids
+            )
+            if len(existing_ids) != len(requested_evidence_ids):
+                raise DomainException(
+                    "Один или несколько указанных кадров-улик не найдены или не принадлежат данному объекту",
+                    status_code=400,
+                )
+
+        evidence_ids = set(requested_evidence_ids)
+        for fid in self._collect_violation_frame_ids(
+            (alert.details or {}).get("violations", []),
+            extra_frame_id=alert.trigger_frame_id,
+        ):
+            evidence_ids.add(fid)
+
+        if evidence_ids:
+            await self._monitoring_repo.mark_frames_saved_for_report(
+                project.id, list(evidence_ids)
+            )
 
         resolution = AlertResolution(
             alert_id=alert.id,

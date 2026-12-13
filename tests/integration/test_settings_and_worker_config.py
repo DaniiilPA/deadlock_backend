@@ -118,6 +118,7 @@ async def test_worker_config_db_persistence_and_validation(client, db_session, m
         "idle_pixel_threshold": 18.5,
         "reid_similarity_threshold": 0.85,
         "frame_retention_minutes": 20,
+        "min_idle_duration_sec": 45,
     }
     updated = await client.put(
         "/api/v1/monitoring/worker-config",
@@ -194,7 +195,7 @@ async def test_system_settings_global_inheritance_and_project_override(
     assert bad.status_code == 400
     assert bad.json()["error"]["code"] == "BAD_REQUEST"
 
-    # Set global settings
+    # Set global settings (backward-compatible 3-field payload gets default work hours)
     put_global = await client.put(
         "/api/v1/dictionaries/system-settings",
         json={
@@ -209,6 +210,9 @@ async def test_system_settings_global_inheritance_and_project_override(
         "yellow_to_red_timeout_hours": 12,
         "idle_threshold_minutes": 20,
         "frame_retention_days": 10,
+        "work_day_start_hour": 7,
+        "work_day_end_hour": 22,
+        "site_timezone": "Europe/Moscow",
     }
 
     # Newly created project inherits global settings dynamically
@@ -228,6 +232,9 @@ async def test_system_settings_global_inheritance_and_project_override(
         "yellow_to_red_timeout_hours": 12,
         "idle_threshold_minutes": 20,
         "frame_retention_days": 10,
+        "work_day_start_hour": 7,
+        "work_day_end_hour": 22,
+        "site_timezone": "Europe/Moscow",
     }
 
     # Updating global settings immediately propagates to projects without override
@@ -237,6 +244,9 @@ async def test_system_settings_global_inheritance_and_project_override(
             "yellow_to_red_timeout_hours": 18,
             "idle_threshold_minutes": 15,
             "frame_retention_days": 5,
+            "work_day_start_hour": 8,
+            "work_day_end_hour": 20,
+            "site_timezone": "Asia/Yekaterinburg",
         },
         headers=admin_headers,
     )
@@ -247,6 +257,9 @@ async def test_system_settings_global_inheritance_and_project_override(
         "yellow_to_red_timeout_hours": 18,
         "idle_threshold_minutes": 15,
         "frame_retention_days": 5,
+        "work_day_start_hour": 8,
+        "work_day_end_hour": 20,
+        "site_timezone": "Asia/Yekaterinburg",
     }
 
     # Foreman assigned to project still cannot modify project settings (only engineer/admin)
@@ -269,7 +282,7 @@ async def test_system_settings_global_inheritance_and_project_override(
     )
     assert forbidden_proj.status_code == 403
 
-    # Setting per-project override takes precedence without affecting global settings
+    # Setting 3-field per-project override inherits global work hours/timezone (doesn't clobber to defaults!)
     override = await client.put(
         f"/api/v1/projects/{project_id}/settings",
         json={
@@ -280,12 +293,34 @@ async def test_system_settings_global_inheritance_and_project_override(
         headers=admin_headers,
     )
     assert override.status_code == 200
-    assert override.json()["yellow_to_red_timeout_hours"] == 6
+    assert override.json() == {
+        "yellow_to_red_timeout_hours": 6,
+        "idle_threshold_minutes": 45,
+        "frame_retention_days": 2,
+        "work_day_start_hour": 8,
+        "work_day_end_hour": 20,
+        "site_timezone": "Asia/Yekaterinburg",
+    }
 
-    global_check = await client.get(
-        "/api/v1/dictionaries/system-settings", headers=admin_headers
+    # Updating global settings with legacy 3-field payload preserves configured work hours/timezone
+    global_legacy_put = await client.put(
+        "/api/v1/dictionaries/system-settings",
+        json={
+            "yellow_to_red_timeout_hours": 24,
+            "idle_threshold_minutes": 15,
+            "frame_retention_days": 5,
+        },
+        headers=admin_headers,
     )
-    assert global_check.json()["yellow_to_red_timeout_hours"] == 18
+    assert global_legacy_put.status_code == 200
+    assert global_legacy_put.json() == {
+        "yellow_to_red_timeout_hours": 24,
+        "idle_threshold_minutes": 15,
+        "frame_retention_days": 5,
+        "work_day_start_hour": 8,
+        "work_day_end_hour": 20,
+        "site_timezone": "Asia/Yekaterinburg",
+    }
 
 
 @pytest.mark.integration
@@ -295,7 +330,8 @@ async def test_analytics_respects_system_settings_timeout_and_idle_lookback(
     admin = await make_user(roles=["admin"])
     _ptype, project, cam = await _seed_project(db_session, admin.id)
 
-    now = datetime.now(timezone.utc)
+    # Deterministic daytime timestamp (12:00 UTC == 15:00 Europe/Moscow)
+    now = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)
     stage = ProjectSchedule(
         project_id=project.id,
         stage_name="Земляные работы",
@@ -405,7 +441,8 @@ async def test_cleanup_frames_by_policy_applies_worker_minutes_and_per_project_r
     monitoring = MonitoringService(db_session)
     await monitoring.update_worker_config(WorkerRuntimeConfig(frame_retention_minutes=5))
 
-    now = datetime.now(timezone.utc)
+    # Deterministic daytime timestamp (12:00 UTC == 15:00 Europe/Moscow)
+    now = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)
     f_a_transient_old = tmp_path / "a_transient_old.jpg"
     f_a_transient_new = tmp_path / "a_transient_new.jpg"
     f_a_report_4d = tmp_path / "a_report_4d.jpg"

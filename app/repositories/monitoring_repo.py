@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 from typing import Sequence
-from sqlalchemy import Integer, cast, delete, func, select
+from sqlalchemy import Integer, cast, delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -108,6 +108,39 @@ class MonitoringRepository:
         result = await self._session.execute(stmt)
         return [row[0] for row in result.all() if row[0]]
 
+    async def get_existing_frame_ids_for_project(
+        self,
+        project_id: uuid.UUID,
+        frame_ids: Sequence[uuid.UUID],
+    ) -> set[uuid.UUID]:
+        if not frame_ids:
+            return set()
+        stmt = select(CameraFrameAnalysis.id).where(
+            CameraFrameAnalysis.project_id == project_id,
+            CameraFrameAnalysis.id.in_(list(frame_ids)),
+        )
+        return set((await self._session.scalars(stmt)).all())
+
+    async def mark_frames_saved_for_report(
+        self,
+        project_id: uuid.UUID,
+        frame_ids: Sequence[uuid.UUID],
+    ) -> int:
+        unique_ids = list(dict.fromkeys(frame_ids))
+        if not unique_ids:
+            return 0
+        stmt = (
+            update(CameraFrameAnalysis)
+            .where(
+                CameraFrameAnalysis.project_id == project_id,
+                CameraFrameAnalysis.id.in_(unique_ids),
+                CameraFrameAnalysis.is_saved_for_report.is_(False),
+            )
+            .values(is_saved_for_report=True)
+        )
+        result = await self._session.execute(stmt)
+        return int(result.rowcount or 0)
+
     async def get_worker_config(self) -> WorkerConfig | None:
         return await self._session.get(WorkerConfig, 1)
 
@@ -120,6 +153,7 @@ class MonitoringRepository:
         idle_pixel_threshold: float,
         reid_similarity_threshold: float,
         frame_retention_minutes: int,
+        min_idle_duration_sec: int,
     ) -> WorkerConfig:
         stmt = (
             pg_insert(WorkerConfig)
@@ -131,6 +165,7 @@ class MonitoringRepository:
                 idle_pixel_threshold=idle_pixel_threshold,
                 reid_similarity_threshold=reid_similarity_threshold,
                 frame_retention_minutes=frame_retention_minutes,
+                min_idle_duration_sec=min_idle_duration_sec,
             )
             .on_conflict_do_update(
                 index_elements=[WorkerConfig.id],
@@ -141,6 +176,7 @@ class MonitoringRepository:
                     "idle_pixel_threshold": idle_pixel_threshold,
                     "reid_similarity_threshold": reid_similarity_threshold,
                     "frame_retention_minutes": frame_retention_minutes,
+                    "min_idle_duration_sec": min_idle_duration_sec,
                     "updated_at": func.now(),
                 },
             )
