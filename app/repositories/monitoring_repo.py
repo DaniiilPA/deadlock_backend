@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 from typing import Sequence
-from sqlalchemy import select, delete
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import (
@@ -34,38 +34,6 @@ class MonitoringRepository:
     async def delete_camera(self, camera: Camera) -> None:
         await self._session.delete(camera)
 
-    async def get_frame_by_id(
-        self, frame_id: uuid.UUID
-    ) -> CameraFrameAnalysis | None:
-        return await self._session.get(CameraFrameAnalysis, frame_id)
-
-    async def list_frames(
-        self,
-        project_id: uuid.UUID,
-        camera_id: uuid.UUID | None = None,
-        from_datetime: datetime | None = None,
-        to_datetime: datetime | None = None,
-        is_saved_for_report: bool | None = None,
-        limit: int = 50,
-        offset: int = 0,
-    ) -> Sequence[CameraFrameAnalysis]:
-        query = (
-            select(CameraFrameAnalysis)
-            .where(CameraFrameAnalysis.project_id == project_id)
-            .order_by(CameraFrameAnalysis.captured_at.desc())
-        )
-        if camera_id:
-            query = query.where(CameraFrameAnalysis.camera_id == camera_id)
-        if from_datetime:
-            query = query.where(CameraFrameAnalysis.captured_at >= from_datetime)
-        if to_datetime:
-            query = query.where(CameraFrameAnalysis.captured_at <= to_datetime)
-        if is_saved_for_report is not None:
-            query = query.where(CameraFrameAnalysis.is_saved_for_report == is_saved_for_report)
-
-        query = query.limit(limit).offset(offset)
-        return (await self._session.scalars(query)).all()
-
     async def list_interval_analytics(
         self, project_id: uuid.UUID, limit: int = 50, offset: int = 0
     ) -> Sequence[CameraIntervalAnalytics]:
@@ -93,7 +61,7 @@ class MonitoringRepository:
             .order_by(CameraFrameAnalysis.camera_id, CameraFrameAnalysis.captured_at.desc())
         )
         return (await self._session.scalars(query)).all()
-    
+
     async def delete_frames_before(
         self, cutoff: datetime
     ) -> Sequence[str]:
@@ -107,7 +75,6 @@ class MonitoringRepository:
         )
         result = await self._session.execute(stmt)
         return [row[0] for row in result.all() if row[0]]
-    
+
     def add(self, entity) -> None:
         self._session.add(entity)
-        

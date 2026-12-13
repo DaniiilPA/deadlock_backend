@@ -178,19 +178,6 @@ class ScheduleService:
         for pid in project_ids:
             await self.sync_stage_statuses(pid)
 
-    async def get_current_stage_requirements(self, project_id: uuid.UUID) -> ProjectSchedule | None:
-        await self.sync_stage_statuses(project_id)
-        schedules = await self._repo.get_schedules_by_project_id(project_id)
-
-        current = next(
-            (s for s in schedules if s.status in (ScheduleStatusEnum.IN_PROGRESS.value, ScheduleStatusEnum.DELAYED.value)),
-            None,
-        )
-        if not current:
-            current = next((s for s in schedules if s.status == ScheduleStatusEnum.PLANNED.value), None)
-
-        return current
-
     async def start_stage_manually(self, schedule_id: uuid.UUID) -> ProjectSchedule:
         target_schedule = await self._repo.get_schedule_by_id(schedule_id)
         if not target_schedule:

@@ -1,4 +1,3 @@
-import uuid
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -7,7 +6,6 @@ from app.db.models import User
 from app.schemas import (
     EquipmentTypeResponse,
     ProjectTypeResponse,
-    StageTemplateResponse,
     SystemSettingsResponse,
     SystemSettingsUpdate,
 )
@@ -42,19 +40,6 @@ async def get_equipment_types(
     current_user: User = Depends(get_current_user),
 ):
     return await service.list_equipment_types()
-
-
-@router.get(
-    "/stage-templates",
-    response_model=list[StageTemplateResponse],
-    summary="Шаблоны этапов для выбранного типа ОКС",
-)
-async def get_stage_templates(
-    project_type_id: uuid.UUID,
-    service: DictionaryService = Depends(get_dictionary_service),
-    current_user: User = Depends(get_current_user),
-):
-    return await service.list_stage_templates(project_type_id)
 
 
 @router.get(

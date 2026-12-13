@@ -1,4 +1,5 @@
 from collections.abc import AsyncGenerator, Callable, Coroutine
+from datetime import datetime
 import os
 from pathlib import Path
 import subprocess
@@ -142,7 +143,7 @@ def make_user(
         roles: list[str] | None = None,
         first_name: str = "Test",
         last_name: str = "User",
-        is_active: bool = True,
+        deleted_at: datetime | None = None,
     ) -> User:
         user = User(
             email=email or f"user_{uuid.uuid4().hex[:8]}@example.com",
@@ -150,7 +151,7 @@ def make_user(
             first_name=first_name,
             last_name=last_name,
             roles=roles if roles is not None else ["user"],
-            is_active=is_active,
+            deleted_at=deleted_at,
         )
         db_session.add(user)
         await db_session.flush()

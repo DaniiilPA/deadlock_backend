@@ -5,10 +5,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.dependencies import get_current_user, get_db, require_roles
 from app.db.models import User
 from app.schemas import (
-    AlertEscalationResponse,
     AlertResolveRequest,
     AlertResponse,
-    AlertTriggerRequest,
 )
 from app.services.alert_service import AlertService
 
@@ -54,35 +52,6 @@ async def get_active_alert(
     current_user: User = Depends(get_current_user),
 ):
     return await service.get_active_alert(project_id, current_user)
-
-
-@router.post(
-    "/trigger",
-    response_model=AlertResponse,
-    summary="Фиксация алерта (Используется воркером при нарушениях)",
-)
-async def trigger_alert(
-    payload: AlertTriggerRequest,
-    service: AlertService = Depends(get_alert_service),
-    current_user: User = Depends(get_current_user),
-):
-    return await service.trigger_alert(payload)
-
-
-@router.post(
-    "/check-escalations",
-    response_model=AlertEscalationResponse,
-    summary="Инструмент воркера: проверка и эскалация протухших алертов",
-)
-async def check_escalations(
-    service: AlertService = Depends(get_alert_service),
-    current_user: User = Depends(require_roles("admin")),
-):
-    escalated_ids = await service.check_and_escalate_alerts()
-    return AlertEscalationResponse(
-        escalated_count=len(escalated_ids),
-        escalated_alert_ids=escalated_ids,
-    )
 
 
 @router.post(

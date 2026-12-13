@@ -1,21 +1,18 @@
 import uuid
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_db, require_project_access
-from app.core.exceptions import DomainException, EntityNotFoundException
 from app.db.models import User
 from app.schemas import (
     ApplyTemplateRequest,
     ApplyTemplateResponse,
     CascadeShiftRequest,
     CascadeShiftResponse,
-    CurrentStageRequirementsResponse,
     MessageResponse,
     ScheduleBulkSyncRequest,
     ScheduleCompleteEarlyRequest,
     ScheduleResponse,
-    StageEquipmentRequirementResponse,
 )
 from app.services.schedule_service import ScheduleService
 
@@ -37,17 +34,12 @@ async def apply_template(
     service: ScheduleService = Depends(get_schedule_service),
     current_user: User = Depends(require_project_access("foreman")),
 ):
-    try:
-        count = await service.apply_template(project_id, payload.start_date)
-        return ApplyTemplateResponse(
-            created_stages_count=count,
-            status="DRAFT",
-            message="График успешно сформирован из нормативного справочника",
-        )
-    except EntityNotFoundException as e:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=e.message)
-    except DomainException as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=e.message)
+    count = await service.apply_template(project_id, payload.start_date)
+    return ApplyTemplateResponse(
+        created_stages_count=count,
+        status="DRAFT",
+        message="График успешно сформирован из нормативного справочника",
+    )
 
 
 @router.get(
@@ -60,10 +52,7 @@ async def get_schedules(
     service: ScheduleService = Depends(get_schedule_service),
     current_user: User = Depends(require_project_access()),
 ):
-    try:
-        return await service.get_schedules(project_id)
-    except EntityNotFoundException as e:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=e.message)
+    return await service.get_schedules(project_id)
 
 
 @router.put(
@@ -77,13 +66,8 @@ async def bulk_sync_schedule(
     service: ScheduleService = Depends(get_schedule_service),
     current_user: User = Depends(require_project_access("foreman")),
 ):
-    try:
-        await service.bulk_sync(project_id, payload.stages)
-        return MessageResponse(message="График успешно обновлен")
-    except EntityNotFoundException as e:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=e.message)
-    except DomainException as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=e.message)
+    await service.bulk_sync(project_id, payload.stages)
+    return MessageResponse(message="График успешно обновлен")
 
 
 @router.post(
@@ -96,11 +80,8 @@ async def confirm_schedule(
     service: ScheduleService = Depends(get_schedule_service),
     current_user: User = Depends(require_project_access("foreman")),
 ):
-    try:
-        await service.confirm_schedule(project_id)
-        return MessageResponse(message="График утвержден и переведен в статус ACTIVE")
-    except EntityNotFoundException as e:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=e.message)
+    await service.confirm_schedule(project_id)
+    return MessageResponse(message="График утвержден и переведен в статус ACTIVE")
 
 
 @router.post(
@@ -114,10 +95,7 @@ async def start_stage_manually(
     service: ScheduleService = Depends(get_schedule_service),
     current_user: User = Depends(require_project_access("foreman", "engineer")),
 ):
-    try:
-        return await service.start_stage_manually(schedule_id)
-    except EntityNotFoundException as e:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=e.message)
+    return await service.start_stage_manually(schedule_id)
 
 
 @router.post(
@@ -132,14 +110,11 @@ async def complete_stage_early(
     service: ScheduleService = Depends(get_schedule_service),
     current_user: User = Depends(require_project_access("engineer")),
 ):
-    try:
-        return await service.complete_stage_early(
-            schedule_id=schedule_id,
-            actual_end_date=payload.actual_end_date,
-            foreman_comment=payload.foreman_comment,
-        )
-    except EntityNotFoundException as e:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=e.message)
+    return await service.complete_stage_early(
+        schedule_id=schedule_id,
+        actual_end_date=payload.actual_end_date,
+        foreman_comment=payload.foreman_comment,
+    )
 
 
 @router.post(
@@ -153,47 +128,13 @@ async def cascade_shift(
     service: ScheduleService = Depends(get_schedule_service),
     current_user: User = Depends(require_project_access("engineer")),
 ):
-    try:
-        return await service.cascade_shift(
-            project_id=project_id,
-            from_schedule_id=payload.from_schedule_id,
-            shift_days=payload.shift_days,
-            target_timeline=payload.target_timeline,
-            reason_comment=payload.reason_comment,
-            document_reference=payload.document_reference,
-            close_special_status=payload.close_special_status,
-            user_id=current_user.id,
-        )
-    except EntityNotFoundException as e:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=e.message)
-    except DomainException as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=e.message)
-
-
-@router.get(
-    "/{project_id}/schedules/current-requirements",
-    response_model=CurrentStageRequirementsResponse | None,
-    summary="Текущие требования по технике для ML-воркера",
-)
-async def get_current_stage_requirements(
-    project_id: uuid.UUID,
-    service: ScheduleService = Depends(get_schedule_service),
-    current_user: User = Depends(require_project_access()),
-):
-    stage = await service.get_current_stage_requirements(project_id)
-    if not stage:
-        return None
-    return CurrentStageRequirementsResponse(
-        schedule_id=stage.id,
-        project_id=stage.project_id,
-        stage_name=stage.stage_name,
-        substage_name=stage.substage_name,
-        sequence_order=stage.sequence_order,
-        status=stage.status,
-        base_start_date=stage.base_start_date,
-        base_end_date=stage.base_end_date,
-        required_equipment=[
-            StageEquipmentRequirementResponse.model_validate(req)
-            for req in stage.equipment_requirements
-        ],
+    return await service.cascade_shift(
+        project_id=project_id,
+        from_schedule_id=payload.from_schedule_id,
+        shift_days=payload.shift_days,
+        target_timeline=payload.target_timeline,
+        reason_comment=payload.reason_comment,
+        document_reference=payload.document_reference,
+        close_special_status=payload.close_special_status,
+        user_id=current_user.id,
     )

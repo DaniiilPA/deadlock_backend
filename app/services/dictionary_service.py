@@ -1,7 +1,6 @@
-import uuid
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import EquipmentType, ProjectType, StageTemplate, SystemSetting
+from app.db.models import EquipmentType, ProjectType, SystemSetting
 from app.repositories.dictionary_repo import DictionaryRepository
 from app.schemas.dictionaries import SystemSettingsUpdate
 
@@ -20,9 +19,6 @@ class DictionaryService:
 
     async def list_equipment_types(self) -> list[EquipmentType]:
         return list(await self._repo.get_equipment_types())
-
-    async def list_stage_templates(self, type_id: uuid.UUID) -> list[StageTemplate]:
-        return list(await self._repo.get_stage_templates_by_type(type_id))
 
     async def get_global_settings(self) -> SystemSetting:
         settings = await self._repo.get_global_settings()

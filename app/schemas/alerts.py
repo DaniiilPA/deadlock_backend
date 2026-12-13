@@ -5,6 +5,8 @@ from pydantic import BaseModel, ConfigDict
 
 
 class AlertTriggerRequest(BaseModel):
+    """Internal DTO used by analytics worker -> AlertService.sync_violations."""
+
     project_id: uuid.UUID
     schedule_id: uuid.UUID | None = None
     severity: str = "YELLOW"  # "YELLOW" или "RED"
@@ -36,8 +38,3 @@ class AlertResponse(BaseModel):
     resolved_at: datetime | None = None
 
     model_config = ConfigDict(from_attributes=True)
-
-
-class AlertEscalationResponse(BaseModel):
-    escalated_count: int
-    escalated_alert_ids: list[uuid.UUID]

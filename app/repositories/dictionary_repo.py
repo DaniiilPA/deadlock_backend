@@ -1,4 +1,3 @@
-import uuid
 from typing import Sequence
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -6,7 +5,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models import (
     EquipmentType,
     ProjectType,
-    StageTemplate,
     SystemSetting,
 )
 
@@ -21,14 +19,6 @@ class DictionaryRepository:
 
     async def get_equipment_types(self) -> Sequence[EquipmentType]:
         query = select(EquipmentType).where(EquipmentType.is_active.is_(True)).order_by(EquipmentType.name.asc())
-        return (await self._session.scalars(query)).all()
-
-    async def get_stage_templates_by_type(self, type_id: uuid.UUID) -> Sequence[StageTemplate]:
-        query = (
-            select(StageTemplate)
-            .where(StageTemplate.type_id == type_id)
-            .order_by(StageTemplate.sequence_order.asc())
-        )
         return (await self._session.scalars(query)).all()
 
     async def get_global_settings(self) -> SystemSetting | None:
