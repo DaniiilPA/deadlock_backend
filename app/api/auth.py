@@ -1,9 +1,10 @@
 from typing import Annotated
-from fastapi import APIRouter, Cookie, Depends, Header, Request, Response, status
+from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
+from fastapi.responses import JSONResponse
 
 from app.api.dependencies import get_auth_service, get_client_ip, get_current_user, require_roles
 from app.core.config import settings
-from app.core.security import delete_refresh_cookie, set_refresh_cookie
+from app.core.security import AppException, delete_refresh_cookie, set_refresh_cookie
 from app.db.models import User
 from app.schemas import (
     AuthResponse,
@@ -70,18 +71,28 @@ async def refresh(
     request: Request,
     response: Response,
     auth_service: Annotated[AuthService, Depends(get_auth_service)],
-    refresh_token: Annotated[str | None, Cookie()] = None,
     user_agent: Annotated[str | None, Header()] = None,
 ):
+    raw_refresh_token = request.cookies.get(settings.COOKIE_NAME)
     try:
         tokens = await auth_service.rotate_refresh_token(
-            raw_refresh_token=refresh_token,
+            raw_refresh_token=raw_refresh_token,
             ip_address=get_client_ip(request),
             user_agent=user_agent,
         )
-    except Exception:
-        delete_refresh_cookie(response)
-        raise
+    except AppException as exc:
+        error_response = JSONResponse(
+            status_code=exc.status_code,
+            content={
+                "error": {
+                    "code": exc.code,
+                    "message": exc.message,
+                    "details": exc.details,
+                }
+            },
+        )
+        delete_refresh_cookie(error_response)
+        return error_response
 
     set_refresh_cookie(response, tokens.refresh_token)
 
@@ -99,11 +110,12 @@ async def get_me(current_user: Annotated[User, Depends(get_current_user)]):
 
 @router.post("/logout", response_model=MessageResponse)
 async def logout(
+    request: Request,
     response: Response,
     auth_service: Annotated[AuthService, Depends(get_auth_service)],
-    refresh_token: Annotated[str | None, Cookie()] = None,
 ):
-    await auth_service.revoke_session(refresh_token)
+    raw_refresh_token = request.cookies.get(settings.COOKIE_NAME)
+    await auth_service.revoke_session(raw_refresh_token)
     delete_refresh_cookie(response)
     return MessageResponse(message="Successfully logged out")
 
@@ -141,6 +153,8 @@ async def update_user_roles(
 )
 async def list_users(
     auth_service: Annotated[AuthService, Depends(get_auth_service)],
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
     current_user: User = Depends(require_roles("admin")),
 ):
-    return await auth_service.list_users()
+    return await auth_service.list_users(limit=limit, offset=offset)

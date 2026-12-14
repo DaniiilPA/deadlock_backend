@@ -10,7 +10,7 @@ from app.core.config import settings
 _BLOCKED_HOST_SUFFIXES = (".internal", ".local", ".localhost", ".arpa")
 _BLOCKED_EXACT_HOSTS = {"localhost", "metadata.google.internal", "metadata"}
 _NON_CANONICAL_IPV4_LABEL = re.compile(r"^(?:0[xX][0-9a-fA-F]+|[0-9]+)$")
-_MAX_URL_LENGTH = 2048
+_MAX_URL_LENGTH = 1024
 
 
 class UnsafeStreamURLError(ValueError):

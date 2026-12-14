@@ -69,6 +69,12 @@ class CameraFrameAnalysis(Base):
             "project_id",
             desc("captured_at"),
         ),
+        Index(
+            "ix_camera_frame_analyses_project_camera_captured_desc",
+            "project_id",
+            "camera_id",
+            desc("captured_at"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(

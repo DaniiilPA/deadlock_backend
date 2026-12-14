@@ -1,3 +1,4 @@
+import logging
 import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -15,6 +16,7 @@ from app.core.exceptions import (
     EntityNotFoundException,
     ProjectNotFoundException,
 )
+from app.core.permissions import has_project_access
 from app.core.utils import ensure_utc
 from app.db.models import (
     Alert,
@@ -29,6 +31,8 @@ from app.repositories.alert_repo import AlertRepository
 from app.repositories.monitoring_repo import MonitoringRepository
 from app.repositories.project_repo import ProjectRepository
 from app.schemas import AlertResolveRequest, AlertTriggerRequest
+
+logger = logging.getLogger("alert_service")
 
 
 class AlertService:
@@ -60,9 +64,9 @@ class AlertService:
         if not value:
             return None
         if isinstance(value, datetime):
-            return value
+            return ensure_utc(value)
         try:
-            return datetime.fromisoformat(str(value))
+            return ensure_utc(datetime.fromisoformat(str(value)))
         except (ValueError, TypeError):
             return None
 
@@ -108,10 +112,13 @@ class AlertService:
         if "admin" in user.roles:
             return
         project = await self._project_repo.get_by_id(project_id)
-        if project and project.creator_id == user.id:
-            return
         assignment = await self._project_repo.get_assignment(project_id, user.id)
-        if not assignment or assignment.role_in_project != "engineer":
+        if not has_project_access(
+            user.roles,
+            is_creator=bool(project and project.creator_id == user.id),
+            assignment_role=assignment.role_in_project if assignment else None,
+            allowed_project_roles=("engineer",),
+        ):
             raise DomainException(
                 message="Недостаточно прав. Вы не назначены инженером на данный объект строительства",
                 status_code=403,
@@ -127,6 +134,15 @@ class AlertService:
             project.current_alert_level = "RED"
         elif any(a.severity == "YELLOW" for a in remaining):
             project.current_alert_level = "YELLOW"
+            if project.yellow_alert_started_at is None:
+                yellow_times = [
+                    ensure_utc(a.triggered_at)
+                    for a in remaining
+                    if a.severity == "YELLOW" and a.triggered_at is not None
+                ]
+                project.yellow_alert_started_at = (
+                    min(yellow_times) if yellow_times else datetime.now(timezone.utc)
+                )
         else:
             project.current_alert_level = "GREEN"
             project.yellow_alert_started_at = None
@@ -232,61 +248,67 @@ class AlertService:
     async def check_and_escalate_alerts(self) -> list[uuid.UUID]:
         now = datetime.now(timezone.utc)
         candidates = await self._repo.get_alerts_ready_to_escalate(now)
+        candidate_refs = [(c.project_id, c.id) for c in candidates]
         escalated_ids: list[uuid.UUID] = []
 
-        for candidate in candidates:
-            # Enforce consistent lock order Project -> Alert to prevent AB-BA deadlocks and lost updates
-            project = await self._repo.get_project_by_id(
-                candidate.project_id, for_update=True
-            )
-            alert = await self._repo.get_alert_by_id(candidate.id, for_update=True)
-            if not alert or alert.status != "OPEN":
-                continue
-
-            violations = [dict(v) for v in (alert.details or {}).get("violations", [])]
-            if not violations:
-                continue
-
-            changed = False
-            for v in violations:
-                if v.get("severity") != "YELLOW":
+        for project_id, alert_id in candidate_refs:
+            try:
+                # Enforce consistent lock order Project -> Alert to prevent AB-BA deadlocks and lost updates
+                project = await self._repo.get_project_by_id(project_id, for_update=True)
+                alert = await self._repo.get_alert_by_id(alert_id, for_update=True)
+                if not alert or alert.status != "OPEN":
+                    await self._session.rollback()
                     continue
-                esc_at = self._parse_dt_safe(v.get("escalate_at"))
-                if esc_at is None or esc_at > now:
+
+                violations = [dict(v) for v in (alert.details or {}).get("violations", [])]
+                if not violations:
+                    await self._session.rollback()
                     continue
-                v["severity"] = "RED"
-                v["escalate_at"] = None
-                v["yellow_escalated_at"] = now.isoformat()
-                changed = True
 
-            if not changed:
-                continue
+                changed = False
+                for v in violations:
+                    if v.get("severity") != "YELLOW":
+                        continue
+                    esc_at = self._parse_dt_safe(v.get("escalate_at"))
+                    if esc_at is None or esc_at > now:
+                        continue
+                    v["severity"] = "RED"
+                    v["escalate_at"] = None
+                    v["yellow_escalated_at"] = now.isoformat()
+                    changed = True
 
-            summary = aggregate_summary(violations)
-            alert.details = {**(alert.details or {}), "violations": violations}
-            flag_modified(alert, "details")
-            self._apply_summary_to_alert(alert, summary)
-            alert.yellow_escalated_to_red_at = now
+                if not changed:
+                    await self._session.rollback()
+                    continue
 
-            if project and project.current_special_status not in ("PURPLE", "ORANGE"):
-                project.current_alert_level = "RED"
+                summary = aggregate_summary(violations)
+                alert.details = {**(alert.details or {}), "violations": violations}
+                flag_modified(alert, "details")
+                self._apply_summary_to_alert(alert, summary)
+                alert.yellow_escalated_to_red_at = now
 
-            self._repo.add(AuditTrail(
-                project_id=alert.project_id,
-                action_type="YELLOW_ESCALATED_TO_RED",
-                new_values={
-                    "alert_id": str(alert.id),
-                    "escalated_at": now.isoformat(),
-                    "violations": [
-                        {"type": v.get("type"), "severity": v.get("severity")}
-                        for v in violations
-                    ],
-                },
-            ))
-            escalated_ids.append(alert.id)
+                if project and project.current_special_status not in ("PURPLE", "ORANGE"):
+                    project.current_alert_level = "RED"
 
-        if escalated_ids:
-            await self._session.commit()
+                self._repo.add(AuditTrail(
+                    project_id=alert.project_id,
+                    action_type="YELLOW_ESCALATED_TO_RED",
+                    new_values={
+                        "alert_id": str(alert.id),
+                        "escalated_at": now.isoformat(),
+                        "violations": [
+                            {"type": v.get("type"), "severity": v.get("severity")}
+                            for v in violations
+                        ],
+                    },
+                ))
+                await self._session.commit()
+                escalated_ids.append(alert.id)
+            except Exception:
+                await self._session.rollback()
+                logger.exception(
+                    "Failed to escalate alert %s for project %s", alert_id, project_id
+                )
 
         return escalated_ids
 
@@ -320,12 +342,19 @@ class AlertService:
                 status_code=400,
             )
 
-        if data.action_taken in ("PURPLE_STATUS", "ORANGE_STATUS") and not data.target_deadline:
-            raise DomainException(
-                "Для специального статуса необходимо указать дедлайн (target_deadline)"
-            )
-
         now = datetime.now(timezone.utc)
+        target_deadline_utc: datetime | None = None
+        if data.action_taken in ("PURPLE_STATUS", "ORANGE_STATUS"):
+            if not data.target_deadline:
+                raise DomainException(
+                    "Для специального статуса необходимо указать дедлайн (target_deadline)"
+                )
+            target_deadline_utc = ensure_utc(data.target_deadline)
+            if target_deadline_utc is None or target_deadline_utc <= now:
+                raise DomainException(
+                    "Дедлайн специального статуса (target_deadline) должен быть в будущем",
+                    status_code=400,
+                )
 
         requested_evidence_ids = list(dict.fromkeys(data.evidence_frame_ids or []))
         if requested_evidence_ids:
@@ -367,14 +396,21 @@ class AlertService:
             await self._recalculate_project_alert_level(project, exclude_alert_id=alert.id)
 
         elif data.action_taken in ("PURPLE_STATUS", "ORANGE_STATUS"):
-            old_window = await self._repo.get_active_special_window(project.id)
+            old_window = await self._repo.get_active_special_window(
+                project.id, for_update=True
+            )
             if old_window:
                 old_window.actual_end_time = now
-                old_window.close_comment = "Закрыто автоматически при назначении нового спецстатуса"
+                old_window.close_comment = (
+                    "Закрыто автоматически при назначении нового спецстатуса"
+                )
+                # Flush closure before inserting new active window to satisfy uq_active_special_window_per_project
+                await self._session.flush()
 
             status_type = "PURPLE" if data.action_taken == "PURPLE_STATUS" else "ORANGE"
             project.current_special_status = status_type
             project.current_alert_level = "GREEN"
+            project.yellow_alert_started_at = None
 
             window = SpecialStatusWindow(
                 project_id=project.id,
@@ -382,7 +418,7 @@ class AlertService:
                 type=status_type,
                 created_by_user_id=current_user.id,
                 start_time=now,
-                target_deadline=ensure_utc(data.target_deadline),
+                target_deadline=target_deadline_utc,
                 reason_comment=data.engineer_comment,
                 close_comment=None,
             )
@@ -406,11 +442,19 @@ class AlertService:
     async def close_special_status(
         self, window_id: uuid.UUID, current_user: User, close_comment: str
     ) -> SpecialStatusWindow:
-        window = await self._repo.get_special_window_by_id(window_id)
-        if not window:
+        initial = await self._repo.get_special_window_by_id(window_id)
+        if not initial:
             raise EntityNotFoundException("Окно специального статуса не найдено")
 
-        await self._check_engineer_permission(window.project_id, current_user)
+        await self._check_engineer_permission(initial.project_id, current_user)
+
+        # Enforce consistent lock order Project -> SpecialStatusWindow
+        project = await self._repo.get_project_by_id(
+            initial.project_id, for_update=True
+        )
+        window = await self._repo.get_special_window_by_id(window_id, for_update=True)
+        if not window:
+            raise EntityNotFoundException("Окно специального статуса не найдено")
 
         if window.actual_end_time is not None:
             raise DomainException("Специальный статус уже закрыт")
@@ -419,7 +463,6 @@ class AlertService:
         window.actual_end_time = now
         window.close_comment = close_comment
 
-        project = await self._repo.get_project_by_id(window.project_id)
         if project:
             project.current_special_status = "NONE"
             await self._recalculate_project_alert_level(project)
@@ -503,10 +546,12 @@ class AlertService:
         project = await self._project_repo.get_by_id(project_id)
         if not project:
             raise ProjectNotFoundException(project_id)
-        if project.creator_id == user.id:
-            return
         assignment = await self._project_repo.get_assignment(project_id, user.id)
-        if not assignment:
+        if not has_project_access(
+            user.roles,
+            is_creator=(project.creator_id == user.id),
+            assignment_role=assignment.role_in_project if assignment else None,
+        ):
             raise DomainException(
                 message="Вы не назначены на данный объект строительства",
                 status_code=403,
@@ -552,37 +597,64 @@ class AlertService:
         return await self._repo.get_active_special_window(project_id)
 
     async def list_orange_reports(
-        self, project_id: uuid.UUID
+        self, project_id: uuid.UUID, *, limit: int = 50, offset: int = 0
     ) -> list[OrangeStatusReport]:
-        return list(await self._repo.list_orange_reports(project_id))
+        return list(
+            await self._repo.list_orange_reports(
+                project_id, limit=limit, offset=offset
+            )
+        )
 
     async def check_and_expire_special_statuses(self) -> list[uuid.UUID]:
         now = datetime.now(timezone.utc)
         expired_windows = await self._repo.get_expired_special_windows(now)
+        window_refs = [(w.project_id, w.id) for w in expired_windows]
         expired_ids: list[uuid.UUID] = []
 
-        for window in expired_windows:
-            window.actual_end_time = now
-            window.close_comment = "Срок дедлайна истек. Режим снят автоматически планировщиком."
+        for project_id, window_id in window_refs:
+            try:
+                # Enforce consistent lock order Project -> SpecialStatusWindow
+                project = await self._repo.get_project_by_id(
+                    project_id, for_update=True
+                )
+                window = await self._repo.get_special_window_by_id(
+                    window_id, for_update=True
+                )
+                if (
+                    not window
+                    or window.actual_end_time is not None
+                    or ensure_utc(window.target_deadline) > now
+                ):
+                    await self._session.rollback()
+                    continue
 
-            project = window.project
-            if project and project.current_special_status == window.type:
-                project.current_special_status = "NONE"
-                await self._recalculate_project_alert_level(project)
+                window.actual_end_time = now
+                window.close_comment = (
+                    "Срок дедлайна истек. Режим снят автоматически планировщиком."
+                )
 
-            audit = AuditTrail(
-                project_id=window.project_id,
-                action_type="SPECIAL_STATUS_EXPIRED",
-                new_values={
-                    "window_id": str(window.id),
-                    "type": window.type,
-                    "expired_at": now.isoformat(),
-                },
-            )
-            self._repo.add(audit)
-            expired_ids.append(window.id)
+                if project and project.current_special_status == window.type:
+                    project.current_special_status = "NONE"
+                    await self._recalculate_project_alert_level(project)
 
-        if expired_ids:
-            await self._session.commit()
+                audit = AuditTrail(
+                    project_id=window.project_id,
+                    action_type="SPECIAL_STATUS_EXPIRED",
+                    new_values={
+                        "window_id": str(window.id),
+                        "type": window.type,
+                        "expired_at": now.isoformat(),
+                    },
+                )
+                self._repo.add(audit)
+                await self._session.commit()
+                expired_ids.append(window.id)
+            except Exception:
+                await self._session.rollback()
+                logger.exception(
+                    "Failed to expire special status window %s for project %s",
+                    window_id,
+                    project_id,
+                )
 
         return expired_ids

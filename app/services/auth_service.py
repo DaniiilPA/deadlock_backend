@@ -5,7 +5,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.exceptions import EntityNotFoundException
+from app.core.exceptions import DomainException, EntityNotFoundException
 from app.core.utils import ensure_utc
 from app.core.security import (
     EmailAlreadyExistsException,
@@ -181,9 +181,19 @@ class AuthService:
         if not user:
             raise EntityNotFoundException(f"Пользователь с email {normalized_email} не найден")
 
+        if "admin" in user.roles and "admin" not in new_roles:
+            active_admin_ids = await self._user_repo.list_active_admin_ids(for_update=True)
+            remaining_admins = [aid for aid in active_admin_ids if aid != user.id]
+            if not remaining_admins:
+                raise DomainException(
+                    message="Невозможно снять роль администратора у последнего активного администратора системы",
+                    code="LAST_ADMIN_PROTECTED",
+                    status_code=400,
+                )
+
         user.roles = list(new_roles)
         await self._session.commit()
         return user
 
-    async def list_users(self) -> list[User]:
-        return list(await self._user_repo.list_all_active())
+    async def list_users(self, *, limit: int = 50, offset: int = 0) -> list[User]:
+        return list(await self._user_repo.list_all_active(limit=limit, offset=offset))

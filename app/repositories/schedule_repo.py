@@ -1,3 +1,4 @@
+from datetime import datetime
 import uuid
 from sqlalchemy import select, delete
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -5,6 +6,7 @@ from sqlalchemy.orm import selectinload
 
 from app.db.models import (
     Alert,
+    EquipmentType,
     Project,
     ProjectSchedule,
     StageEquipmentRequirement,
@@ -17,19 +19,54 @@ class ScheduleRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def get_project_by_id(self, project_id: uuid.UUID) -> Project | None:
+    async def get_project_by_id(
+        self, project_id: uuid.UUID, *, for_update: bool = False
+    ) -> Project | None:
+        if for_update:
+            query = (
+                select(Project)
+                .where(Project.id == project_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            return await self._session.scalar(query)
         return await self._session.get(Project, project_id)
+
+    async def lock_project_status(
+        self, project_id: uuid.UUID
+    ) -> tuple[str, str] | None:
+        """Acquire FOR UPDATE lock on the Project row and read fresh (status, schedule_status)
+        without expiring already-loaded ORM relationships (e.g. Project.cameras) on the session."""
+        stmt = (
+            select(Project.status, Project.schedule_status)
+            .where(Project.id == project_id)
+            .with_for_update()
+        )
+        row = (await self._session.execute(stmt)).first()
+        if row is None:
+            return None
+        return str(row[0]), str(row[1])
+
+    async def get_existing_equipment_type_codes(
+        self, codes: set[str]
+    ) -> set[str]:
+        if not codes:
+            return set()
+        stmt = select(EquipmentType.code).where(EquipmentType.code.in_(codes))
+        return set((await self._session.scalars(stmt)).all())
 
     async def get_active_project_ids(self) -> list[uuid.UUID]:
         stmt = select(Project.id).where(Project.status == "ACTIVE")
         return list((await self._session.scalars(stmt)).all())
 
-    async def get_open_alert_severities(self, project_id: uuid.UUID) -> list[str]:
-        stmt = select(Alert.severity).where(
+    async def get_open_alert_summaries(
+        self, project_id: uuid.UUID
+    ) -> list[tuple[str, datetime | None]]:
+        stmt = select(Alert.severity, Alert.triggered_at).where(
             Alert.project_id == project_id,
             Alert.status == "OPEN",
         )
-        return list((await self._session.scalars(stmt)).all())
+        return [(row[0], row[1]) for row in (await self._session.execute(stmt)).all()]
 
     async def get_templates_by_type_id(self, type_id: uuid.UUID) -> list[StageTemplate]:
         query = (
@@ -75,6 +112,18 @@ class ScheduleRepository:
             delete(ProjectSchedule).where(ProjectSchedule.project_id == project_id)
         )
 
+    async def delete_schedules_by_ids(
+        self, project_id: uuid.UUID, schedule_ids: list[uuid.UUID]
+    ) -> None:
+        if not schedule_ids:
+            return
+        await self._session.execute(
+            delete(ProjectSchedule).where(
+                ProjectSchedule.project_id == project_id,
+                ProjectSchedule.id.in_(schedule_ids),
+            )
+        )
+
     async def delete_equipment_by_schedule_id(self, schedule_id: uuid.UUID) -> None:
         await self._session.execute(
             delete(StageEquipmentRequirement).where(
@@ -85,14 +134,18 @@ class ScheduleRepository:
     def add(self, entity) -> None:
         self._session.add(entity)
 
-    async def get_active_special_window(self, project_id: uuid.UUID) -> SpecialStatusWindow | None:
+    async def get_active_special_window(
+        self, project_id: uuid.UUID, *, for_update: bool = False
+    ) -> SpecialStatusWindow | None:
         query = (
             select(SpecialStatusWindow)
             .where(
                 SpecialStatusWindow.project_id == project_id,
-                SpecialStatusWindow.actual_end_time.is_(None)
+                SpecialStatusWindow.actual_end_time.is_(None),
             )
             .order_by(SpecialStatusWindow.start_time.desc())
             .limit(1)
         )
+        if for_update:
+            query = query.with_for_update().execution_options(populate_existing=True)
         return await self._session.scalar(query)

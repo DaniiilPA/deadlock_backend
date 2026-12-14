@@ -1,6 +1,6 @@
 import uuid
 from typing import Sequence
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -80,9 +80,17 @@ class AnalyticsRepository:
         return await self._session.scalar(fallback_query)
 
     async def get_department_counts(self) -> dict[str, int]:
-        alert_query = select(
-            Project.current_alert_level, func.count(Project.id)
-        ).group_by(Project.current_alert_level)
+        # Projects in PURPLE/ORANGE special status have alert_level='GREEN' and must not be double-counted
+        alert_query = (
+            select(Project.current_alert_level, func.count(Project.id))
+            .where(
+                or_(
+                    Project.current_special_status.is_(None),
+                    Project.current_special_status.notin_(("PURPLE", "ORANGE")),
+                )
+            )
+            .group_by(Project.current_alert_level)
+        )
         alert_counts = dict((await self._session.execute(alert_query)).all())
 
         special_query = select(

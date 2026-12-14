@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import DomainException, EntityNotFoundException, ProjectNotFoundException
 from app.core.imaging import image_file_to_base64, render_annotated_frame
+from app.core.permissions import has_project_access
 from app.core.url_safety import UnsafeStreamURLError, validate_camera_stream_url
 from app.core.utils import ensure_utc
 from app.db.models import Camera, CameraFrameAnalysis, CameraIntervalAnalytics, User
@@ -75,10 +76,13 @@ class MonitoringService:
         if "admin" in user.roles:
             return
         project = await self._project_repo.get_by_id(camera.project_id)
-        if project and project.creator_id == user.id:
-            return
         assignment = await self._project_repo.get_assignment(camera.project_id, user.id)
-        if not assignment or assignment.role_in_project not in ("foreman", "engineer"):
+        if not has_project_access(
+            user.roles,
+            is_creator=bool(project and project.creator_id == user.id),
+            assignment_role=assignment.role_in_project if assignment else None,
+            allowed_project_roles=("foreman", "engineer"),
+        ):
             raise DomainException(
                 message="Недостаточно прав. Вы должны быть назначены прорабом или инженером на данный объект строительства",
                 status_code=403,

@@ -146,6 +146,19 @@ class AlertResolution(Base):
 
 class SpecialStatusWindow(Base):
     __tablename__ = "special_status_windows"
+    __table_args__ = (
+        Index(
+            "uq_active_special_window_per_project",
+            "project_id",
+            unique=True,
+            postgresql_where=text("actual_end_time IS NULL"),
+        ),
+        Index(
+            "ix_special_status_windows_active_deadline",
+            "target_deadline",
+            postgresql_where=text("actual_end_time IS NULL"),
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),

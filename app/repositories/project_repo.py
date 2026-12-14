@@ -10,6 +10,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.permissions import STAFF_PROJECT_ROLES
 from app.db.models import (
     Alert,
     Project,
@@ -34,6 +35,7 @@ class ProjectRepository:
         self,
         user_id: uuid.UUID,
         is_admin: bool = False,
+        user_roles: Sequence[str] = (),
         status: str | None = None,
         alert_level: str | None = None,
         special_status: str | None = None,
@@ -145,8 +147,14 @@ class ProjectRepository:
         ).order_by(Project.created_at.desc())
 
         if not is_admin:
+            active_staff_roles = [
+                role for role in user_roles if role in STAFF_PROJECT_ROLES
+            ]
+            if not active_staff_roles:
+                return []
             user_projects_subq = select(ProjectAssignment.project_id).where(
-                ProjectAssignment.user_id == user_id
+                ProjectAssignment.user_id == user_id,
+                ProjectAssignment.role_in_project.in_(active_staff_roles),
             )
             query = query.where(
                 or_(

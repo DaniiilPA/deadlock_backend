@@ -45,6 +45,12 @@ class ProjectService:
         project_type = await self._repo.get_project_type_by_id(data.type_id)
         if not project_type:
             raise EntityNotFoundException("Выбранный тип проекта не существует")
+        if not project_type.is_active:
+            raise DomainException(
+                "Выбранный тип проекта деактивирован",
+                code="INACTIVE_PROJECT_TYPE",
+                status_code=400,
+            )
 
         project = Project(
             name=data.name,
@@ -80,6 +86,7 @@ class ProjectService:
         rows = await self._repo.get_projects_registry(
             user_id=current_user.id,
             is_admin=is_admin,
+            user_roles=current_user.roles,
             status=status,
             alert_level=alert_level,
             special_status=special_status,

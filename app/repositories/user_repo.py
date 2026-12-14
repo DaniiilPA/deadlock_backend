@@ -26,6 +26,27 @@ class UserRepository:
     def add(self, user: User) -> None:
         self._session.add(user)
 
-    async def list_all_active(self) -> Sequence[User]:
-        stmt = select(User).where(User.deleted_at.is_(None)).order_by(User.created_at.desc())
+    async def list_all_active(
+        self, *, limit: int = 50, offset: int = 0
+    ) -> Sequence[User]:
+        stmt = (
+            select(User)
+            .where(User.deleted_at.is_(None))
+            .order_by(User.created_at.desc())
+            .limit(limit)
+            .offset(offset)
+        )
         return (await self._session.scalars(stmt)).all()
+
+    async def list_active_admin_ids(self, *, for_update: bool = False) -> list[uuid.UUID]:
+        stmt = (
+            select(User.id)
+            .where(
+                User.deleted_at.is_(None),
+                User.roles.any("admin"),
+            )
+            .order_by(User.id.asc())
+        )
+        if for_update:
+            stmt = stmt.with_for_update()
+        return list((await self._session.scalars(stmt)).all())

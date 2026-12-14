@@ -1,8 +1,10 @@
+import logging
 import uuid
 from datetime import datetime, timedelta, timezone
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import (
+    DomainException,
     InvalidProjectStatusException,
     ProjectNotFoundException,
     ScheduleNotFoundException,
@@ -23,6 +25,8 @@ from app.schemas import (
     StageSyncItem,
 )
 
+logger = logging.getLogger("schedule_service")
+
 
 class ScheduleService:
     def __init__(
@@ -34,7 +38,7 @@ class ScheduleService:
         self._repo = schedule_repo or ScheduleRepository(session)
 
     async def apply_template(self, project_id: uuid.UUID, start_date: datetime) -> int:
-        project = await self._repo.get_project_by_id(project_id)
+        project = await self._repo.get_project_by_id(project_id, for_update=True)
         if not project:
             raise ProjectNotFoundException(project_id)
 
@@ -147,8 +151,21 @@ class ScheduleService:
         return result
 
     async def sync_stage_statuses(
-        self, project_id: uuid.UUID, now: datetime | None = None
+        self,
+        project_id: uuid.UUID,
+        now: datetime | None = None,
+        *,
+        commit: bool = True,
     ) -> list[ProjectSchedule]:
+        if commit:
+            locked_status = await self._repo.lock_project_status(project_id)
+            if (
+                locked_status is None
+                or locked_status[0] != "ACTIVE"
+                or locked_status[1] != "ACTIVE"
+            ):
+                return []
+
         schedules = await self._repo.get_schedules_by_project_id(project_id)
         current_now = ensure_utc(now) or datetime.now(timezone.utc)
         changed = False
@@ -169,14 +186,18 @@ class ScheduleService:
                 s.status = ScheduleStatusEnum.DELAYED.value
                 changed = True
 
-        if changed:
+        if changed and commit:
             await self._session.commit()
         return schedules
 
     async def sync_all_active_projects_stages(self) -> None:
         project_ids = await self._repo.get_active_project_ids()
         for pid in project_ids:
-            await self.sync_stage_statuses(pid)
+            try:
+                await self.sync_stage_statuses(pid)
+            except Exception:
+                await self._session.rollback()
+                logger.exception("Failed to sync stage statuses for project %s", pid)
 
     async def start_stage_manually(
         self,
@@ -184,9 +205,29 @@ class ScheduleService:
         schedule_id: uuid.UUID,
         user_id: uuid.UUID | None = None,
     ) -> ProjectSchedule:
+        project = await self._repo.get_project_by_id(project_id, for_update=True)
+        if not project:
+            raise ProjectNotFoundException(project_id)
+
+        if project.schedule_status != "ACTIVE":
+            raise InvalidProjectStatusException(
+                "Ручной старт этапа доступен только для утвержденного графика (ACTIVE)"
+            )
+
         target_schedule = await self._repo.get_schedule_by_id(schedule_id)
         if not target_schedule or target_schedule.project_id != project_id:
             raise ScheduleNotFoundException(schedule_id)
+
+        if target_schedule.status == ScheduleStatusEnum.COMPLETED.value:
+            raise InvalidProjectStatusException(
+                "Невозможно повторно запустить уже завершенный этап"
+            )
+        if target_schedule.status == ScheduleStatusEnum.IN_PROGRESS.value:
+            raise InvalidProjectStatusException("Этап уже находится в работе")
+        if target_schedule.status == ScheduleStatusEnum.DELAYED.value:
+            raise InvalidProjectStatusException(
+                "Этап уже запущен и находится в статусе просрочки (DELAYED)"
+            )
 
         now = datetime.now(timezone.utc)
         schedules = await self._repo.get_schedules_by_project_id(target_schedule.project_id)
@@ -220,32 +261,112 @@ class ScheduleService:
         await self._session.commit()
         return target_schedule
 
+    @staticmethod
+    def _merge_allowed_equipment(item: StageSyncItem) -> list[str]:
+        allowed_map: dict[str, str] = {}
+        for raw in item.allowed_equipment or []:
+            entry = raw.strip()
+            if not entry:
+                continue
+            if ":" in entry:
+                code_part, cnt_part = entry.split(":", 1)
+                code = code_part.strip().lower()
+                count = int(cnt_part.strip()) if cnt_part.strip().isdigit() else 1
+                if code:
+                    allowed_map[code] = f"{code}:{count}" if count > 1 else code
+            else:
+                code = entry.lower()
+                allowed_map[code] = code
+
+        required_codes: set[str] = set()
+        for eq in item.equipment_requirements:
+            code = eq.equipment_type.strip().lower()
+            if eq.is_required:
+                required_codes.add(code)
+                allowed_map.pop(code, None)
+            elif code not in required_codes:
+                allowed_map[code] = (
+                    f"{code}:{eq.required_count}" if eq.required_count > 1 else code
+                )
+
+        return list(allowed_map.values())
+
     async def bulk_sync(self, project_id: uuid.UUID, stages_data: list[StageSyncItem]) -> None:
-        project = await self._repo.get_project_by_id(project_id)
+        project = await self._repo.get_project_by_id(project_id, for_update=True)
         if not project:
             raise ProjectNotFoundException(project_id)
 
         if project.schedule_status != "DRAFT":
             raise InvalidProjectStatusException("Редактировать график можно только в статусе DRAFT")
 
+        seen_orders: set[int] = set()
+        seen_ids: set[uuid.UUID] = set()
+        required_equipment_codes: set[str] = set()
+
         for item in stages_data:
-            allowed_types = [
-                f"{eq.equipment_type}:{eq.required_count}" if eq.required_count > 1 else eq.equipment_type
-                for eq in item.equipment_requirements if not eq.is_required
-                ]
+            if item.sequence_order in seen_orders:
+                raise DomainException(
+                    f"Дублирующийся порядковый номер этапа: {item.sequence_order}",
+                    status_code=400,
+                )
+            seen_orders.add(item.sequence_order)
+
+            if item.id is not None:
+                if item.id in seen_ids:
+                    raise DomainException(
+                        f"Дублирующийся идентификатор этапа в запросе: {item.id}",
+                        status_code=400,
+                    )
+                seen_ids.add(item.id)
+
+            start_dt = ensure_utc(item.base_start_date)
+            end_dt = ensure_utc(item.base_end_date)
+            if end_dt <= start_dt:
+                raise DomainException(
+                    "Дата окончания этапа (base_end_date) должна быть позже даты начала (base_start_date)",
+                    status_code=400,
+                )
+
+            for eq in item.equipment_requirements:
+                if eq.is_required:
+                    required_equipment_codes.add(eq.equipment_type.strip().lower())
+
+        if required_equipment_codes:
+            existing_codes = await self._repo.get_existing_equipment_type_codes(
+                required_equipment_codes
+            )
+            missing_codes = sorted(required_equipment_codes - existing_codes)
+            if missing_codes:
+                raise DomainException(
+                    f"Неизвестные типы техники: {', '.join(missing_codes)}",
+                    status_code=400,
+                )
+
+        existing_schedules = await self._repo.get_schedules_by_project_id(project_id)
+        existing_by_id = {s.id: s for s in existing_schedules}
+
+        for item_id in seen_ids:
+            if item_id not in existing_by_id:
+                raise ScheduleNotFoundException(item_id)
+
+        omitted_ids = [s.id for s in existing_schedules if s.id not in seen_ids]
+        if omitted_ids:
+            await self._repo.delete_schedules_by_ids(project_id, omitted_ids)
+
+        for item in stages_data:
+            allowed_types = self._merge_allowed_equipment(item)
+            start_dt = ensure_utc(item.base_start_date)
+            end_dt = ensure_utc(item.base_end_date)
 
             if item.id:
-                schedule = await self._repo.get_schedule_by_id(item.id)
-                if not schedule or schedule.project_id != project_id:
-                    raise ScheduleNotFoundException(item.id)
-
+                schedule = existing_by_id[item.id]
                 schedule.stage_name = item.stage_name
                 schedule.substage_name = item.substage_name
                 schedule.sequence_order = item.sequence_order
-                schedule.base_start_date = ensure_utc(item.base_start_date)
-                schedule.base_end_date = ensure_utc(item.base_end_date)
-                schedule.phantom_start_date = schedule.base_start_date
-                schedule.phantom_end_date = schedule.base_end_date
+                schedule.base_start_date = start_dt
+                schedule.base_end_date = end_dt
+                schedule.phantom_start_date = start_dt
+                schedule.phantom_end_date = end_dt
                 schedule.is_critical_path = item.is_critical_path
                 schedule.allowed_equipment = allowed_types
             else:
@@ -254,10 +375,10 @@ class ScheduleService:
                     stage_name=item.stage_name,
                     substage_name=item.substage_name,
                     sequence_order=item.sequence_order,
-                    base_start_date=ensure_utc(item.base_start_date),
-                    base_end_date=ensure_utc(item.base_end_date),
-                    phantom_start_date=ensure_utc(item.base_start_date),
-                    phantom_end_date=ensure_utc(item.base_end_date),
+                    base_start_date=start_dt,
+                    base_end_date=end_dt,
+                    phantom_start_date=start_dt,
+                    phantom_end_date=end_dt,
                     status=ScheduleStatusEnum.PLANNED.value,
                     is_critical_path=item.is_critical_path,
                     allowed_equipment=allowed_types,
@@ -266,12 +387,17 @@ class ScheduleService:
                 await self._session.flush()
 
             await self._repo.delete_equipment_by_schedule_id(schedule.id)
+            seen_req_codes: set[str] = set()
             for eq in item.equipment_requirements:
                 if eq.is_required:
+                    code = eq.equipment_type.strip().lower()
+                    if code in seen_req_codes:
+                        continue
+                    seen_req_codes.add(code)
                     self._repo.add(
                         StageEquipmentRequirement(
                             schedule_id=schedule.id,
-                            equipment_type=eq.equipment_type,
+                            equipment_type=code,
                             required_count=eq.required_count,
                         )
                     )
@@ -279,7 +405,7 @@ class ScheduleService:
         await self._session.commit()
 
     async def confirm_schedule(self, project_id: uuid.UUID) -> None:
-        project = await self._repo.get_project_by_id(project_id)
+        project = await self._repo.get_project_by_id(project_id, for_update=True)
         if not project:
             raise ProjectNotFoundException(project_id)
 
@@ -302,9 +428,21 @@ class ScheduleService:
         foreman_comment: str,
         user_id: uuid.UUID | None = None,
     ) -> ProjectSchedule:
+        project = await self._repo.get_project_by_id(project_id, for_update=True)
+        if not project:
+            raise ProjectNotFoundException(project_id)
+
+        if project.schedule_status != "ACTIVE":
+            raise InvalidProjectStatusException(
+                "Досрочное завершение этапа доступно только для утвержденного графика (ACTIVE)"
+            )
+
         schedule = await self._repo.get_schedule_by_id(schedule_id)
         if not schedule or schedule.project_id != project_id:
             raise ScheduleNotFoundException(schedule_id)
+
+        if schedule.status == ScheduleStatusEnum.COMPLETED.value:
+            raise InvalidProjectStatusException("Этап уже завершен")
 
         schedule.status = ScheduleStatusEnum.COMPLETED.value
         schedule.actual_end_date = ensure_utc(actual_end_date)
@@ -321,6 +459,24 @@ class ScheduleService:
             },
         )
         self._repo.add(audit)
+        await self._session.flush()
+
+        all_schedules = await self._repo.get_schedules_by_project_id(project_id)
+        if (
+            all_schedules
+            and all(s.status == ScheduleStatusEnum.COMPLETED.value for s in all_schedules)
+            and project.status != "COMPLETED"
+        ):
+            project.status = "COMPLETED"
+            self._repo.add(
+                AuditTrail(
+                    project_id=project.id,
+                    user_id=user_id,
+                    action_type="PROJECT_COMPLETED",
+                    new_values={"completed_at": datetime.now(timezone.utc).isoformat()},
+                )
+            )
+
         await self._session.commit()
         return schedule
 
@@ -335,6 +491,16 @@ class ScheduleService:
         close_special_status: bool,
         user_id: uuid.UUID | None,
     ) -> CascadeShiftResponse:
+        # Enforce consistent lock order Project -> SpecialStatusWindow
+        project = await self._repo.get_project_by_id(project_id, for_update=True)
+        if not project:
+            raise ProjectNotFoundException(project_id)
+
+        if project.schedule_status != "ACTIVE":
+            raise InvalidProjectStatusException(
+                "Каскадный сдвиг доступен только для утвержденного графика (ACTIVE)"
+            )
+
         pivot_stage = await self._repo.get_schedule_by_id(from_schedule_id)
         if not pivot_stage or pivot_stage.project_id != project_id:
             raise ScheduleNotFoundException(from_schedule_id)
@@ -352,7 +518,19 @@ class ScheduleService:
             if target_timeline == "BASE":
                 stage.base_start_date += shift_delta
                 stage.base_end_date += shift_delta
-                if stage.status == ScheduleStatusEnum.DELAYED.value and ensure_utc(stage.base_end_date) >= now:
+                stage.phantom_start_date = stage.base_start_date
+                stage.phantom_end_date = stage.base_end_date
+                if ensure_utc(stage.base_start_date) > now:
+                    if stage.status in (
+                        ScheduleStatusEnum.IN_PROGRESS.value,
+                        ScheduleStatusEnum.DELAYED.value,
+                    ):
+                        stage.status = ScheduleStatusEnum.PLANNED.value
+                        stage.actual_start_date = None
+                elif (
+                    stage.status == ScheduleStatusEnum.DELAYED.value
+                    and ensure_utc(stage.base_end_date) >= now
+                ):
                     stage.status = ScheduleStatusEnum.IN_PROGRESS.value
             else:
                 base_start = stage.phantom_start_date or stage.base_start_date
@@ -361,27 +539,38 @@ class ScheduleService:
                 stage.phantom_end_date = base_end + shift_delta
 
         if close_special_status:
-            project = await self._repo.get_project_by_id(project_id)
-            if project:
-                project.current_special_status = "NONE"
-                severities = await self._repo.get_open_alert_severities(project_id)
-                if "RED" in severities:
-                    project.current_alert_level = "RED"
-                elif "YELLOW" in severities:
-                    project.current_alert_level = "YELLOW"
-                else:
-                    project.current_alert_level = "GREEN"
-                    project.yellow_alert_started_at = None
+            project.current_special_status = "NONE"
+            open_alerts = await self._repo.get_open_alert_summaries(project_id)
+            severities = [sev for sev, _ in open_alerts]
+            if "RED" in severities:
+                project.current_alert_level = "RED"
+            elif "YELLOW" in severities:
+                project.current_alert_level = "YELLOW"
+                if project.yellow_alert_started_at is None:
+                    yellow_times = [
+                        ensure_utc(ts)
+                        for sev, ts in open_alerts
+                        if sev == "YELLOW" and ts is not None
+                    ]
+                    project.yellow_alert_started_at = (
+                        min(yellow_times) if yellow_times else now
+                    )
+            else:
+                project.current_alert_level = "GREEN"
+                project.yellow_alert_started_at = None
 
-            active_window = await self._repo.get_active_special_window(project_id)
+            active_window = await self._repo.get_active_special_window(
+                project_id, for_update=True
+            )
             if active_window:
-                active_window.actual_end_time = datetime.now(timezone.utc)
+                active_window.actual_end_time = now
                 active_window.close_comment = (
                     f"Сдвиг сроков выполнен на {shift_days} дн. Документ: {document_reference or 'б/н'}"
                 )
 
         if target_timeline == "BASE":
-            await self.sync_stage_statuses(project_id)
+            await self._session.flush()
+            await self.sync_stage_statuses(project_id, now=now, commit=False)
 
         last_stage = stages_to_shift[-1]
         audit = AuditTrail(

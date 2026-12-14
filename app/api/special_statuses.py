@@ -1,5 +1,5 @@
 import uuid
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import (
@@ -82,7 +82,9 @@ async def create_orange_report(
 )
 async def list_orange_reports(
     project_id: uuid.UUID,
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
     service: AlertService = Depends(get_alert_service),
     current_user: User = Depends(require_project_access()),
 ):
-    return await service.list_orange_reports(project_id)
+    return await service.list_orange_reports(project_id, limit=limit, offset=offset)

@@ -66,7 +66,10 @@ class AnalyticsService:
                 days_remaining = 0
             else:
                 progress_status = "ON_SCHEDULE"
-                days_current = max(int((now - c_start).total_seconds() // 86400) + 1, 1)
+                days_current = min(
+                    max(int((now - c_start).total_seconds() // 86400) + 1, 1),
+                    days_total,
+                )
                 days_remaining = max(int((c_end - now).total_seconds() // 86400), 0)
 
             current_stage_dto = LiveSummaryStage(

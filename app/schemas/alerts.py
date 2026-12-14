@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 from typing import Any, Literal
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 AlertSeverityLiteral = Literal["YELLOW", "RED"]
 AlertResolveActionLiteral = Literal["FALSE_ALARM", "PURPLE_STATUS", "ORANGE_STATUS"]
@@ -21,9 +21,16 @@ class AlertTriggerRequest(BaseModel):
 
 class AlertResolveRequest(BaseModel):
     action_taken: AlertResolveActionLiteral
-    engineer_comment: str
+    engineer_comment: str = Field(..., min_length=1, max_length=4000)
     evidence_frame_ids: list[uuid.UUID] | None = None
     target_deadline: datetime | None = None
+
+    @field_validator("engineer_comment", mode="before")
+    @classmethod
+    def strip_comment(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip()
+        return value
 
 
 class AlertResponse(BaseModel):

@@ -5,9 +5,11 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.permissions import has_project_access
 from app.core.security import UnauthorizedException, decode_access_token
-from app.db.models import SpecialStatusWindow, User
+from app.db.models import User
 from app.db.session import get_db
+from app.repositories.alert_repo import AlertRepository
 from app.repositories.project_repo import ProjectRepository
 from app.services.auth_service import AuthService
 
@@ -91,24 +93,21 @@ def require_project_access(*allowed_project_roles: str):
                 detail="Объект строительства не найден",
             )
 
-        if project.creator_id == current_user.id:
-            return current_user
-
         assignment = await project_repo.get_assignment(project_id, current_user.id)
-        if not assignment:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Вы не назначены на данный объект строительства",
-            )
-
-        if (
-            allowed_project_roles
-            and assignment.role_in_project not in allowed_project_roles
+        if not has_project_access(
+            current_user.roles,
+            is_creator=(project.creator_id == current_user.id),
+            assignment_role=assignment.role_in_project if assignment else None,
+            allowed_project_roles=allowed_project_roles,
         ):
-            roles_str = ", ".join(allowed_project_roles)
+            if allowed_project_roles:
+                roles_str = ", ".join(allowed_project_roles)
+                detail = f"Недостаточно прав на объекте. Требуется роль: {roles_str}"
+            else:
+                detail = "Вы не назначены на данный объект строительства"
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Недостаточно прав на объекте. Требуется роль: {roles_str}",
+                detail=detail,
             )
 
         return current_user
@@ -125,7 +124,8 @@ def require_window_access(*allowed_project_roles: str):
         if "admin" in current_user.roles:
             return current_user
 
-        window = await db.get(SpecialStatusWindow, window_id)
+        alert_repo = AlertRepository(db)
+        window = await alert_repo.get_special_window_by_id(window_id)
         if not window:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -134,24 +134,21 @@ def require_window_access(*allowed_project_roles: str):
 
         project_repo = ProjectRepository(db)
         project = await project_repo.get_by_id(window.project_id)
-        if project and project.creator_id == current_user.id:
-            return current_user
-
         assignment = await project_repo.get_assignment(window.project_id, current_user.id)
-        if not assignment:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Вы не назначены на данный объект строительства",
-            )
-
-        if (
-            allowed_project_roles
-            and assignment.role_in_project not in allowed_project_roles
+        if not has_project_access(
+            current_user.roles,
+            is_creator=bool(project and project.creator_id == current_user.id),
+            assignment_role=assignment.role_in_project if assignment else None,
+            allowed_project_roles=allowed_project_roles,
         ):
-            roles_str = ", ".join(allowed_project_roles)
+            if allowed_project_roles:
+                roles_str = ", ".join(allowed_project_roles)
+                detail = f"Недостаточно прав на объекте. Требуется роль: {roles_str}"
+            else:
+                detail = "Вы не назначены на данный объект строительства"
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Недостаточно прав на объекте. Требуется роль: {roles_str}",
+                detail=detail,
             )
 
         return current_user

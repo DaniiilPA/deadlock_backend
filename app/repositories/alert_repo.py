@@ -3,14 +3,12 @@ from datetime import datetime
 from typing import Sequence
 from sqlalchemy import case, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import joinedload, selectinload
 
 from app.db.models import (
     Alert,
     OrangeStatusReport,
     Project,
     SpecialStatusWindow,
-    SystemSetting,
 )
 
 
@@ -21,35 +19,11 @@ class AlertRepository:
     async def get_alert_by_id(
         self, alert_id: uuid.UUID, *, for_update: bool = False
     ) -> Alert | None:
-        query = (
-            select(Alert)
-            .where(Alert.id == alert_id)
-            .options(
-                selectinload(Alert.resolution),
-                selectinload(Alert.special_status_windows),
-                selectinload(Alert.trigger_frame),
-                joinedload(Alert.project),
-            )
-        )
+        query = select(Alert).where(Alert.id == alert_id)
         if for_update:
-            query = query.with_for_update(of=Alert).execution_options(
+            query = query.with_for_update().execution_options(
                 populate_existing=True
             )
-        return await self._session.scalar(query)
-
-    async def get_open_alert_by_trigger(
-        self, project_id: uuid.UUID, schedule_id: uuid.UUID | None, trigger_type: str
-    ) -> Alert | None:
-        query = select(Alert).where(
-            Alert.project_id == project_id,
-            Alert.trigger_type == trigger_type,
-            Alert.status == "OPEN",
-        )
-        if schedule_id is None:
-            query = query.where(Alert.schedule_id.is_(None))
-        else:
-            query = query.where(Alert.schedule_id == schedule_id)
-
         return await self._session.scalar(query)
 
     async def get_open_alert_by_project(self, project_id: uuid.UUID) -> Alert | None:
@@ -115,10 +89,6 @@ class AlertRepository:
             query = query.where(Alert.id != exclude_alert_id)
         return (await self._session.scalars(query)).all()
 
-    async def get_project_settings(self, project_id: uuid.UUID) -> SystemSetting | None:
-        query = select(SystemSetting).where(SystemSetting.project_id == project_id)
-        return await self._session.scalar(query)
-
     async def get_project_by_id(
         self, project_id: uuid.UUID, *, for_update: bool = False
     ) -> Project | None:
@@ -133,12 +103,20 @@ class AlertRepository:
         return await self._session.get(Project, project_id)
 
     async def get_special_window_by_id(
-        self, window_id: uuid.UUID
+        self, window_id: uuid.UUID, *, for_update: bool = False
     ) -> SpecialStatusWindow | None:
+        if for_update:
+            query = (
+                select(SpecialStatusWindow)
+                .where(SpecialStatusWindow.id == window_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            return await self._session.scalar(query)
         return await self._session.get(SpecialStatusWindow, window_id)
 
     async def get_active_special_window(
-        self, project_id: uuid.UUID
+        self, project_id: uuid.UUID, *, for_update: bool = False
     ) -> SpecialStatusWindow | None:
         query = (
             select(SpecialStatusWindow)
@@ -149,6 +127,8 @@ class AlertRepository:
             .order_by(SpecialStatusWindow.start_time.desc())
             .limit(1)
         )
+        if for_update:
+            query = query.with_for_update().execution_options(populate_existing=True)
         return await self._session.scalar(query)
 
     async def get_expired_special_windows(
@@ -156,13 +136,16 @@ class AlertRepository:
     ) -> Sequence[SpecialStatusWindow]:
         query = (
             select(SpecialStatusWindow)
-            .options(joinedload(SpecialStatusWindow.project))
             .where(
                 SpecialStatusWindow.actual_end_time.is_(None),
                 SpecialStatusWindow.target_deadline <= now,
             )
+            .order_by(
+                SpecialStatusWindow.project_id.asc(),
+                SpecialStatusWindow.id.asc(),
+            )
         )
-        return (await self._session.scalars(query)).unique().all()
+        return (await self._session.scalars(query)).all()
 
     async def get_orange_report_by_window_id(
         self, window_id: uuid.UUID
@@ -173,7 +156,7 @@ class AlertRepository:
         return await self._session.scalar(query)
 
     async def list_orange_reports(
-        self, project_id: uuid.UUID
+        self, project_id: uuid.UUID, *, limit: int = 50, offset: int = 0
     ) -> Sequence[OrangeStatusReport]:
         query = (
             select(OrangeStatusReport)
@@ -183,6 +166,8 @@ class AlertRepository:
             )
             .where(SpecialStatusWindow.project_id == project_id)
             .order_by(OrangeStatusReport.created_at.desc())
+            .limit(limit)
+            .offset(offset)
         )
         return (await self._session.scalars(query)).all()
 
