@@ -65,9 +65,6 @@ Thumbs.db
 *.webp
 *.bmp
 
-# Local AI agent customizations & session state
-AGENTS.md
+# Local AI agent temporary files (AGENTS.md, PROGRESS.md, .agents/ are tracked on dev)
 GEMINI.md
-PROGRESS.md
-.agents/
 .agent/
