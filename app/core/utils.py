@@ -1,5 +1,7 @@
 from datetime import datetime, timezone
 
+ACTIVE_STAGE_PROGRESS_CAP: float = 0.95
+
 
 def ensure_utc(dt: datetime | None) -> datetime | None:
     if dt is None:
@@ -36,7 +38,9 @@ def calculate_project_progress(schedules: list, now: datetime) -> tuple[float, f
         elif s.status in ("IN_PROGRESS", "DELAYED") and current_stage_contributed_seconds == 0.0:
             if now_utc > start:
                 spent = (now_utc - start).total_seconds()
-                current_stage_contributed_seconds = max(min(spent, duration * 0.95), 0.0)
+                current_stage_contributed_seconds = max(
+                    min(spent, duration * ACTIVE_STAGE_PROGRESS_CAP), 0.0
+                )
 
     if total_planned_seconds == 0.0:
         return 0.0, 0.0

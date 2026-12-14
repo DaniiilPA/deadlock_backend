@@ -16,6 +16,8 @@ from app.db.models import (
     ProjectSchedule,
     StageEquipmentRequirement,
 )
+from app.repositories.alert_repo import AlertRepository
+from app.repositories.project_repo import ProjectRepository
 from app.repositories.schedule_repo import ScheduleRepository
 from app.schemas import (
     CascadeShiftResponse,
@@ -23,6 +25,10 @@ from app.schemas import (
     ScheduleStatusEnum,
     StageEquipmentRequirementResponse,
     StageSyncItem,
+)
+from app.services.special_status_service import (
+    SpecialStatusService,
+    recalculate_project_alert_level,
 )
 
 logger = logging.getLogger("schedule_service")
@@ -33,12 +39,20 @@ class ScheduleService:
         self,
         session: AsyncSession,
         schedule_repo: ScheduleRepository | None = None,
+        project_repo: ProjectRepository | None = None,
+        alert_repo: AlertRepository | None = None,
+        special_status_service: SpecialStatusService | None = None,
     ) -> None:
         self._session = session
         self._repo = schedule_repo or ScheduleRepository(session)
+        self._project_repo = project_repo or ProjectRepository(session)
+        self._alert_repo = alert_repo or AlertRepository(session)
+        self._special_status_service = special_status_service or SpecialStatusService(
+            session, alert_repo=self._alert_repo, project_repo=self._project_repo
+        )
 
     async def apply_template(self, project_id: uuid.UUID, start_date: datetime) -> int:
-        project = await self._repo.get_project_by_id(project_id, for_update=True)
+        project = await self._project_repo.get_by_id(project_id, for_update=True)
         if not project:
             raise ProjectNotFoundException(project_id)
 
@@ -91,7 +105,7 @@ class ScheduleService:
         return created_count
 
     async def get_schedules(self, project_id: uuid.UUID) -> list[ScheduleResponse]:
-        project = await self._repo.get_project_by_id(project_id)
+        project = await self._project_repo.get_by_id(project_id)
         if not project:
             raise ProjectNotFoundException(project_id)
 
@@ -234,7 +248,7 @@ class ScheduleService:
         return schedules
 
     async def sync_all_active_projects_stages(self) -> None:
-        project_ids = await self._repo.get_active_project_ids()
+        project_ids = await self._project_repo.get_active_project_ids()
         for pid in project_ids:
             try:
                 await self.sync_stage_statuses(pid)
@@ -248,7 +262,7 @@ class ScheduleService:
         schedule_id: uuid.UUID,
         user_id: uuid.UUID | None = None,
     ) -> ProjectSchedule:
-        project = await self._repo.get_project_by_id(project_id, for_update=True)
+        project = await self._project_repo.get_by_id(project_id, for_update=True)
         if not project:
             raise ProjectNotFoundException(project_id)
 
@@ -335,7 +349,7 @@ class ScheduleService:
         return list(allowed_map.values())
 
     async def bulk_sync(self, project_id: uuid.UUID, stages_data: list[StageSyncItem]) -> None:
-        project = await self._repo.get_project_by_id(project_id, for_update=True)
+        project = await self._project_repo.get_by_id(project_id, for_update=True)
         if not project:
             raise ProjectNotFoundException(project_id)
 
@@ -448,7 +462,7 @@ class ScheduleService:
         await self._session.commit()
 
     async def confirm_schedule(self, project_id: uuid.UUID) -> None:
-        project = await self._repo.get_project_by_id(project_id, for_update=True)
+        project = await self._project_repo.get_by_id(project_id, for_update=True)
         if not project:
             raise ProjectNotFoundException(project_id)
 
@@ -471,7 +485,7 @@ class ScheduleService:
         foreman_comment: str,
         user_id: uuid.UUID | None = None,
     ) -> ProjectSchedule:
-        project = await self._repo.get_project_by_id(project_id, for_update=True)
+        project = await self._project_repo.get_by_id(project_id, for_update=True)
         if not project:
             raise ProjectNotFoundException(project_id)
 
@@ -512,7 +526,7 @@ class ScheduleService:
         ):
             completed_at = datetime.now(timezone.utc)
             project.status = "COMPLETED"
-            open_alerts = await self._repo.get_open_alerts_by_project(
+            open_alerts = await self._alert_repo.get_open_alerts_by_project(
                 project.id, for_update=True
             )
             resolved_yellow = False
@@ -522,12 +536,8 @@ class ScheduleService:
                     open_alert.resolved_at = completed_at
                     resolved_yellow = True
             if resolved_yellow:
-                remaining = [a for a in open_alerts if a.status == "OPEN"]
-                if any(a.severity == "RED" for a in remaining):
-                    project.current_alert_level = "RED"
-                else:
-                    project.current_alert_level = "GREEN"
-                    project.yellow_alert_started_at = None
+                await self._session.flush()
+                await recalculate_project_alert_level(self._alert_repo, project)
 
             self._repo.add(
                 AuditTrail(
@@ -553,7 +563,7 @@ class ScheduleService:
         user_id: uuid.UUID | None,
     ) -> CascadeShiftResponse:
         # Enforce consistent lock order Project -> SpecialStatusWindow
-        project = await self._repo.get_project_by_id(project_id, for_update=True)
+        project = await self._project_repo.get_by_id(project_id, for_update=True)
         if not project:
             raise ProjectNotFoundException(project_id)
 
@@ -600,44 +610,16 @@ class ScheduleService:
                 stage.phantom_end_date = base_end + shift_delta
 
         if close_special_status:
-            project.current_special_status = "NONE"
-            open_alerts = await self._repo.get_open_alerts_by_project(
-                project_id, for_update=True
+            await self._special_status_service.close_active_for_project(
+                project,
+                now,
+                close_comment=(
+                    f"Сдвиг сроков выполнен на {shift_days} дн. "
+                    f"Документ: {document_reference or 'б/н'}"
+                ),
+                user_id=user_id,
+                commit=False,
             )
-            for open_alert in open_alerts:
-                if (open_alert.details or {}).get("recorded_during_special_status") in (
-                    "PURPLE",
-                    "ORANGE",
-                ):
-                    open_alert.status = "RESOLVED"
-                    open_alert.resolved_at = now
-
-            remaining_alerts = [a for a in open_alerts if a.status == "OPEN"]
-            if any(a.severity == "RED" for a in remaining_alerts):
-                project.current_alert_level = "RED"
-            elif any(a.severity == "YELLOW" for a in remaining_alerts):
-                project.current_alert_level = "YELLOW"
-                if project.yellow_alert_started_at is None:
-                    yellow_times = [
-                        ensure_utc(a.triggered_at)
-                        for a in remaining_alerts
-                        if a.severity == "YELLOW" and a.triggered_at is not None
-                    ]
-                    project.yellow_alert_started_at = (
-                        min(yellow_times) if yellow_times else now
-                    )
-            else:
-                project.current_alert_level = "GREEN"
-                project.yellow_alert_started_at = None
-
-            active_window = await self._repo.get_active_special_window(
-                project_id, for_update=True
-            )
-            if active_window:
-                active_window.actual_end_time = now
-                active_window.close_comment = (
-                    f"Сдвиг сроков выполнен на {shift_days} дн. Документ: {document_reference or 'б/н'}"
-                )
 
         if target_timeline == "BASE":
             await self._session.flush()

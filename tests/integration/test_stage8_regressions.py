@@ -278,7 +278,10 @@ async def test_expire_special_statuses_and_escalate_naive_dt_and_isolation(
     expired_window_id = expired_window.id
     alert_naive_id = alert_naive.id
 
+    from app.services.special_status_service import SpecialStatusService
+
     service = AlertService(db_session)
+    special_svc = SpecialStatusService(db_session, alert_repo=service._repo)
 
     # 1. Escalate alert with naive JSONB escalate_at
     escalated = await service.check_and_escalate_alerts()
@@ -297,7 +300,7 @@ async def test_expire_special_statuses_and_escalate_naive_dt_and_isolation(
         return await real_get_window(window_id, for_update=for_update)
 
     monkeypatch.setattr(service._repo, "get_special_window_by_id", _flaky_get_window)
-    expired = await service.check_and_expire_special_statuses()
+    expired = await special_svc.check_and_expire_special_statuses()
     assert expired_window_id in expired
     assert failing_window_id not in expired
     await db_session.refresh(expired_window)
@@ -319,7 +322,7 @@ async def test_expire_special_statuses_and_escalate_naive_dt_and_isolation(
     assert reloaded is not None and reloaded.actual_end_time is not None
 
     # 4. Subsequent run skips already-closed windows
-    assert await service.check_and_expire_special_statuses() == []
+    assert await special_svc.check_and_expire_special_statuses() == []
 
 
 @pytest.mark.integration

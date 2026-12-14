@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 from typing import Any
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class LiveSummaryStage(BaseModel):
@@ -38,7 +38,7 @@ class DepartmentOverviewResponse(BaseModel):
     purple_count: int
     orange_count: int
     total_idle_hours: float
-    critical_contractors: list[dict[str, Any]] = []
+    critical_contractors: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class AuditTrailResponse(BaseModel):

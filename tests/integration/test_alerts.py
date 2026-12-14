@@ -240,10 +240,12 @@ async def test_orange_status_window_duplicate_report_returns_409_and_close(
 async def test_get_current_special_status_raises_404_for_missing_project(
     client, db_session, make_user
 ):
+    from app.services.special_status_service import SpecialStatusService
+
     admin = await make_user(roles=["admin"])
     missing_id = uuid.uuid4()
 
-    service = AlertService(db_session)
+    service = SpecialStatusService(db_session)
     with pytest.raises(ProjectNotFoundException):
         await service.get_current_special_status(missing_id)
 
@@ -261,6 +263,7 @@ async def test_alert_repo_for_update_refreshes_stale_identity_map(
 ):
     from sqlalchemy import text
     from app.repositories.alert_repo import AlertRepository
+    from app.repositories.project_repo import ProjectRepository
 
     admin = await make_user(roles=["admin"])
     engineer = await make_user(roles=["engineer"])
@@ -281,9 +284,10 @@ async def test_alert_repo_for_update_refreshes_stale_identity_map(
     assert alert is not None
 
     repo = AlertRepository(db_session)
+    project_repo = ProjectRepository(db_session)
     # Pre-load both objects into session.identity_map (simulating initial read before lock)
     cached_alert = await repo.get_alert_by_id(alert.id)
-    cached_project = await repo.get_project_by_id(project.id)
+    cached_project = await project_repo.get_by_id(project.id)
     assert cached_alert is not None and cached_alert.status == "OPEN"
     assert cached_project is not None and cached_project.current_alert_level == "RED"
 
@@ -298,7 +302,7 @@ async def test_alert_repo_for_update_refreshes_stale_identity_map(
     )
 
     # for_update=True must use populate_existing=True and overwrite stale identity_map attributes
-    reloaded_project = await repo.get_project_by_id(project.id, for_update=True)
+    reloaded_project = await project_repo.get_by_id(project.id, for_update=True)
     reloaded_alert = await repo.get_alert_by_id(alert.id, for_update=True)
     assert reloaded_project is not None and reloaded_project.current_alert_level == "GREEN"
     assert reloaded_alert is not None and reloaded_alert.status == "RESOLVED"

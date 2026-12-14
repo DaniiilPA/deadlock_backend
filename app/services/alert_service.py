@@ -2,9 +2,7 @@ import logging
 import uuid
 from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal
 from typing import Any
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -15,6 +13,7 @@ from app.core.alert_rules import (
 from app.core.exceptions import (
     DomainException,
     EntityNotFoundException,
+    ForbiddenException,
     ProjectNotFoundException,
 )
 from app.core.permissions import has_project_access
@@ -24,15 +23,16 @@ from app.db.models import (
     Alert,
     AlertResolution,
     AuditTrail,
-    OrangeStatusReport,
-    Project,
-    SpecialStatusWindow,
     User,
 )
 from app.repositories.alert_repo import AlertRepository
 from app.repositories.monitoring_repo import MonitoringRepository
 from app.repositories.project_repo import ProjectRepository
 from app.schemas import AlertResolveRequest, AlertTriggerRequest
+from app.services.special_status_service import (
+    SpecialStatusService,
+    recalculate_project_alert_level,
+)
 
 logger = logging.getLogger("alert_service")
 
@@ -44,11 +44,15 @@ class AlertService:
         alert_repo: AlertRepository | None = None,
         project_repo: ProjectRepository | None = None,
         monitoring_repo: MonitoringRepository | None = None,
+        special_status_service: SpecialStatusService | None = None,
     ) -> None:
         self._session = session
         self._repo = alert_repo or AlertRepository(session)
         self._project_repo = project_repo or ProjectRepository(session)
         self._monitoring_repo = monitoring_repo or MonitoringRepository(session)
+        self._special_status_service = special_status_service or SpecialStatusService(
+            session, alert_repo=self._repo, project_repo=self._project_repo
+        )
 
     @staticmethod
     def _parse_uuid_safe(value):
@@ -83,7 +87,7 @@ class AlertService:
         violation = {
             "type": data.trigger_type,
             "severity": data.severity,
-            "message": details.get("message", ""),
+            "message": str(details.get("message") or ""),
             "schedule_id": str(data.schedule_id) if data.schedule_id else None,
             "frame_id": str(data.trigger_frame_id) if data.trigger_frame_id else None,
             "created_at": now.isoformat(),
@@ -179,53 +183,23 @@ class AlertService:
             assignment_role=assignment.role_in_project if assignment else None,
             allowed_project_roles=("engineer",),
         ):
-            raise DomainException(
-                message="Недостаточно прав. Вы не назначены инженером на данный объект строительства",
-                status_code=403,
+            raise ForbiddenException(
+                "Недостаточно прав. Вы не назначены инженером на данный объект строительства"
             )
 
-    async def _resolve_special_status_alerts(
-        self, project_id: uuid.UUID, now: datetime
-    ) -> None:
-        """Close background alerts recorded while PURPLE/ORANGE special status was active
-        so closing/expiring the special status does not immediately snap the project back to RED."""
-        open_alerts = await self._repo.get_open_alerts_by_project(
-            project_id, for_update=True
-        )
-        changed = False
-        for open_alert in open_alerts:
-            if (open_alert.details or {}).get("recorded_during_special_status") in (
-                "PURPLE",
-                "ORANGE",
-            ):
-                open_alert.status = "RESOLVED"
-                open_alert.resolved_at = now
-                changed = True
-        if changed:
-            await self._session.flush()
-
-    async def _recalculate_project_alert_level(
-        self, project: Project, exclude_alert_id: uuid.UUID | None = None
-    ) -> None:
-        remaining = await self._repo.get_open_alerts_by_project(
-            project_id=project.id, exclude_alert_id=exclude_alert_id
-        )
-        if any(a.severity == "RED" for a in remaining):
-            project.current_alert_level = "RED"
-        elif any(a.severity == "YELLOW" for a in remaining):
-            project.current_alert_level = "YELLOW"
-            if project.yellow_alert_started_at is None:
-                yellow_times = [
-                    ensure_utc(a.triggered_at)
-                    for a in remaining
-                    if a.severity == "YELLOW" and a.triggered_at is not None
-                ]
-                project.yellow_alert_started_at = (
-                    min(yellow_times) if yellow_times else datetime.now(timezone.utc)
-                )
-        else:
-            project.current_alert_level = "GREEN"
-            project.yellow_alert_started_at = None
+    async def _check_project_member_permission(self, project_id: uuid.UUID, user: User) -> None:
+        if "admin" in user.roles:
+            return
+        project = await self._project_repo.get_by_id(project_id)
+        if not project:
+            raise ProjectNotFoundException(project_id)
+        assignment = await self._project_repo.get_assignment(project_id, user.id)
+        if not has_project_access(
+            user.roles,
+            is_creator=(project.creator_id == user.id),
+            assignment_role=assignment.role_in_project if assignment else None,
+        ):
+            raise ForbiddenException("Вы не назначены на данный объект строительства")
 
     async def sync_violations(
         self,
@@ -236,7 +210,7 @@ class AlertService:
         commit: bool = True,
     ) -> Alert | None:
         # Lock project row to serialize open-alert mutations and protect uq_open_alert_per_project
-        project = await self._repo.get_project_by_id(project_id, for_update=True)
+        project = await self._project_repo.get_by_id(project_id, for_update=True)
         if not project:
             raise ProjectNotFoundException(project_id)
 
@@ -252,8 +226,8 @@ class AlertService:
             if current and current.severity == "YELLOW":
                 current.status = "RESOLVED"
                 current.resolved_at = now
-                await self._recalculate_project_alert_level(
-                    project, exclude_alert_id=current.id
+                await recalculate_project_alert_level(
+                    self._repo, project, exclude_alert_id=current.id
                 )
             elif current and current.severity == "RED":
                 old_violations = [dict(v) for v in (current.details or {}).get("violations", [])]
@@ -334,7 +308,7 @@ class AlertService:
 
         if project.current_special_status not in ("PURPLE", "ORANGE"):
             await self._session.flush()
-            await self._recalculate_project_alert_level(project)
+            await recalculate_project_alert_level(self._repo, project)
 
         if commit:
             await self._session.commit()
@@ -349,7 +323,7 @@ class AlertService:
         for project_id, alert_id in candidate_refs:
             try:
                 # Enforce consistent lock order Project -> Alert to prevent AB-BA deadlocks and lost updates
-                project = await self._repo.get_project_by_id(project_id, for_update=True)
+                project = await self._project_repo.get_by_id(project_id, for_update=True)
                 alert = await self._repo.get_alert_by_id(alert_id, for_update=True)
                 if (
                     not project
@@ -400,18 +374,20 @@ class AlertService:
                 if project and project.current_special_status not in ("PURPLE", "ORANGE"):
                     project.current_alert_level = "RED"
 
-                self._repo.add(AuditTrail(
-                    project_id=alert.project_id,
-                    action_type="YELLOW_ESCALATED_TO_RED",
-                    new_values={
-                        "alert_id": str(alert.id),
-                        "escalated_at": now.isoformat(),
-                        "violations": [
-                            {"type": v.get("type"), "severity": v.get("severity")}
-                            for v in violations
-                        ],
-                    },
-                ))
+                self._repo.add(
+                    AuditTrail(
+                        project_id=alert.project_id,
+                        action_type="YELLOW_ESCALATED_TO_RED",
+                        new_values={
+                            "alert_id": str(alert.id),
+                            "escalated_at": now.isoformat(),
+                            "violations": [
+                                {"type": v.get("type"), "severity": v.get("severity")}
+                                for v in violations
+                            ],
+                        },
+                    )
+                )
                 await self._session.commit()
                 escalated_ids.append(alert.id)
             except Exception:
@@ -435,7 +411,7 @@ class AlertService:
         await self._check_engineer_permission(initial.project_id, current_user)
 
         # Enforce consistent lock order Project -> Alert to prevent AB-BA deadlocks with sync_violations
-        project = await self._repo.get_project_by_id(initial.project_id, for_update=True)
+        project = await self._project_repo.get_by_id(initial.project_id, for_update=True)
         if not project:
             raise ProjectNotFoundException(initial.project_id)
 
@@ -516,170 +492,39 @@ class AlertService:
         alert.resolved_at = now
 
         if data.action_taken == "FALSE_ALARM":
-            await self._recalculate_project_alert_level(project, exclude_alert_id=alert.id)
-
-        elif data.action_taken in ("PURPLE_STATUS", "ORANGE_STATUS"):
-            old_window = await self._repo.get_active_special_window(
-                project.id, for_update=True
+            await recalculate_project_alert_level(
+                self._repo, project, exclude_alert_id=alert.id
             )
-            if old_window:
-                old_window.actual_end_time = now
-                old_window.close_comment = (
-                    "Закрыто автоматически при назначении нового спецстатуса"
-                )
-                # Flush closure before inserting new active window to satisfy uq_active_special_window_per_project
-                await self._session.flush()
-
+        elif data.action_taken in ("PURPLE_STATUS", "ORANGE_STATUS"):
             status_type = "PURPLE" if data.action_taken == "PURPLE_STATUS" else "ORANGE"
-            project.current_special_status = status_type
-            project.current_alert_level = "GREEN"
-            project.yellow_alert_started_at = None
-
-            window = SpecialStatusWindow(
-                project_id=project.id,
+            if target_deadline_utc is None:
+                raise DomainException(
+                    "Для специального статуса необходимо указать дедлайн (target_deadline)"
+                )
+            await self._special_status_service.activate_special_status(
+                project=project,
                 alert_id=alert.id,
-                type=status_type,
-                created_by_user_id=current_user.id,
-                start_time=now,
+                status_type=status_type,
+                current_user=current_user,
                 target_deadline=target_deadline_utc,
                 reason_comment=data.engineer_comment,
-                close_comment=None,
+                now=now,
             )
-            self._repo.add(window)
 
-        audit = AuditTrail(
-            project_id=project.id,
-            user_id=current_user.id,
-            action_type="ALERT_RESOLVED",
-            new_values={
-                "alert_id": str(alert.id),
-                "action_taken": data.action_taken,
-                "comment": data.engineer_comment,
-            },
+        self._repo.add(
+            AuditTrail(
+                project_id=project.id,
+                user_id=current_user.id,
+                action_type="ALERT_RESOLVED",
+                new_values={
+                    "alert_id": str(alert.id),
+                    "action_taken": data.action_taken,
+                    "comment": data.engineer_comment,
+                },
+            )
         )
-        self._repo.add(audit)
-
         await self._session.commit()
         return alert
-
-    async def close_special_status(
-        self, window_id: uuid.UUID, current_user: User, close_comment: str
-    ) -> SpecialStatusWindow:
-        initial = await self._repo.get_special_window_by_id(window_id)
-        if not initial:
-            raise EntityNotFoundException("Окно специального статуса не найдено")
-
-        await self._check_engineer_permission(initial.project_id, current_user)
-
-        # Enforce consistent lock order Project -> SpecialStatusWindow
-        project = await self._repo.get_project_by_id(
-            initial.project_id, for_update=True
-        )
-        window = await self._repo.get_special_window_by_id(window_id, for_update=True)
-        if not window:
-            raise EntityNotFoundException("Окно специального статуса не найдено")
-
-        if window.actual_end_time is not None:
-            raise DomainException("Специальный статус уже закрыт")
-
-        now = datetime.now(timezone.utc)
-        window.actual_end_time = now
-        window.close_comment = close_comment
-
-        if project:
-            project.current_special_status = "NONE"
-            await self._resolve_special_status_alerts(project.id, now)
-            await self._recalculate_project_alert_level(project)
-
-        audit = AuditTrail(
-            project_id=window.project_id,
-            user_id=current_user.id,
-            action_type="SPECIAL_STATUS_CLOSED",
-            new_values={
-                "window_id": str(window.id),
-                "close_comment": close_comment,
-            },
-        )
-        self._repo.add(audit)
-        await self._session.commit()
-        return window
-
-    async def create_orange_report(
-        self,
-        window_id: uuid.UUID,
-        current_user: User,
-        is_plan_caught_up: bool,
-        time_lost_hours: Decimal,
-        responsible_party: str | None,
-        summary_meta: dict[str, Any],
-    ) -> OrangeStatusReport:
-        window = await self._repo.get_special_window_by_id(window_id)
-        if not window:
-            raise EntityNotFoundException("Окно специального статуса не найдено")
-
-        await self._check_engineer_permission(window.project_id, current_user)
-
-        if window.type != "ORANGE":
-            raise DomainException("Отчет разбора составляется только для оранжевого статуса")
-
-        existing_report = await self._repo.get_orange_report_by_window_id(window.id)
-        if existing_report is not None:
-            raise DomainException(
-                message="Отчет разбора для данного окна оранжевого статуса уже существует",
-                code="ORANGE_REPORT_ALREADY_EXISTS",
-                status_code=409,
-            )
-
-        report = OrangeStatusReport(
-            special_status_window_id=window.id,
-            is_plan_caught_up=is_plan_caught_up,
-            time_lost_hours=time_lost_hours,
-            responsible_party=responsible_party,
-            summary_meta=summary_meta,
-        )
-        self._repo.add(report)
-        try:
-            await self._session.flush()
-        except IntegrityError as exc:
-            await self._session.rollback()
-            raise DomainException(
-                message="Отчет разбора для данного окна оранжевого статуса уже существует",
-                code="ORANGE_REPORT_ALREADY_EXISTS",
-                status_code=409,
-            ) from exc
-
-        audit = AuditTrail(
-            project_id=window.project_id,
-            user_id=current_user.id,
-            action_type="ORANGE_REPORT_CREATED",
-            new_values={
-                "window_id": str(window.id),
-                "is_plan_caught_up": is_plan_caught_up,
-                "time_lost_hours": float(time_lost_hours),
-                "responsible_party": responsible_party,
-            },
-        )
-        self._repo.add(audit)
-
-        await self._session.commit()
-        return report
-
-    async def _check_project_member_permission(self, project_id: uuid.UUID, user: User) -> None:
-        if "admin" in user.roles:
-            return
-        project = await self._project_repo.get_by_id(project_id)
-        if not project:
-            raise ProjectNotFoundException(project_id)
-        assignment = await self._project_repo.get_assignment(project_id, user.id)
-        if not has_project_access(
-            user.roles,
-            is_creator=(project.creator_id == user.id),
-            assignment_role=assignment.role_in_project if assignment else None,
-        ):
-            raise DomainException(
-                message="Вы не назначены на данный объект строительства",
-                status_code=403,
-            )
 
     async def list_alerts(
         self,
@@ -710,76 +555,4 @@ class AlertService:
 
     async def get_active_alert(self, project_id: uuid.UUID, current_user: User) -> Alert | None:
         await self._check_project_member_permission(project_id, current_user)
-        return await self._repo.get_active_alert_by_project(project_id)
-
-    async def get_current_special_status(
-        self, project_id: uuid.UUID
-    ) -> SpecialStatusWindow | None:
-        project = await self._repo.get_project_by_id(project_id)
-        if not project:
-            raise ProjectNotFoundException(project_id)
-        return await self._repo.get_active_special_window(project_id)
-
-    async def list_orange_reports(
-        self, project_id: uuid.UUID, *, limit: int = 50, offset: int = 0
-    ) -> list[OrangeStatusReport]:
-        return list(
-            await self._repo.list_orange_reports(
-                project_id, limit=limit, offset=offset
-            )
-        )
-
-    async def check_and_expire_special_statuses(self) -> list[uuid.UUID]:
-        now = datetime.now(timezone.utc)
-        expired_windows = await self._repo.get_expired_special_windows(now)
-        window_refs = [(w.project_id, w.id) for w in expired_windows]
-        expired_ids: list[uuid.UUID] = []
-
-        for project_id, window_id in window_refs:
-            try:
-                # Enforce consistent lock order Project -> SpecialStatusWindow
-                project = await self._repo.get_project_by_id(
-                    project_id, for_update=True
-                )
-                window = await self._repo.get_special_window_by_id(
-                    window_id, for_update=True
-                )
-                if (
-                    not window
-                    or window.actual_end_time is not None
-                    or ensure_utc(window.target_deadline) > now
-                ):
-                    await self._session.rollback()
-                    continue
-
-                window.actual_end_time = now
-                window.close_comment = (
-                    "Срок дедлайна истек. Режим снят автоматически планировщиком."
-                )
-
-                if project and project.current_special_status == window.type:
-                    project.current_special_status = "NONE"
-                    await self._resolve_special_status_alerts(project.id, now)
-                    await self._recalculate_project_alert_level(project)
-
-                audit = AuditTrail(
-                    project_id=window.project_id,
-                    action_type="SPECIAL_STATUS_EXPIRED",
-                    new_values={
-                        "window_id": str(window.id),
-                        "type": window.type,
-                        "expired_at": now.isoformat(),
-                    },
-                )
-                self._repo.add(audit)
-                await self._session.commit()
-                expired_ids.append(window.id)
-            except Exception:
-                await self._session.rollback()
-                logger.exception(
-                    "Failed to expire special status window %s for project %s",
-                    window_id,
-                    project_id,
-                )
-
-        return expired_ids
+        return await self._repo.get_open_alert_by_project(project_id)

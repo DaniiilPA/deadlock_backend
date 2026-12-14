@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.exceptions import ProjectNotFoundException
 from app.core.utils import calculate_project_progress, ensure_utc
 from app.db.models import ProjectSchedule
+from app.repositories.alert_repo import AlertRepository
 from app.repositories.analytics_repo import AnalyticsRepository
 from app.schemas.analytics import (
     AuditTrailResponse,
@@ -20,9 +21,11 @@ class AnalyticsService:
         self,
         session: AsyncSession,
         analytics_repo: AnalyticsRepository | None = None,
+        alert_repo: AlertRepository | None = None,
     ) -> None:
         self._session = session
         self._repo = analytics_repo or AnalyticsRepository(session)
+        self._alert_repo = alert_repo or AlertRepository(session)
 
     async def get_live_summary(self, project_id: uuid.UUID) -> LiveSummaryResponse:
         """
@@ -100,7 +103,7 @@ class AnalyticsService:
         )
 
         # Дедлайн активного спецстатуса
-        special_window = await self._repo.get_active_special_status_window(project_id)
+        special_window = await self._alert_repo.get_active_special_window(project_id)
         special_deadline = (
             ensure_utc(special_window.target_deadline) if special_window else None
         )

@@ -57,15 +57,6 @@ class AlertRepository:
         query = query.limit(limit).offset(offset)
         return (await self._session.scalars(query)).all()
 
-    async def get_active_alert_by_project(self, project_id: uuid.UUID) -> Alert | None:
-        query = (
-            select(Alert)
-            .where(Alert.project_id == project_id, Alert.status == "OPEN")
-            .order_by(Alert.triggered_at.desc())
-            .limit(1)
-        )
-        return await self._session.scalar(query)
-
     async def get_alerts_ready_to_escalate(self, now: datetime) -> Sequence[Alert]:
         query = (
             select(Alert)
@@ -97,19 +88,6 @@ class AlertRepository:
         if for_update:
             query = query.with_for_update().execution_options(populate_existing=True)
         return (await self._session.scalars(query)).all()
-
-    async def get_project_by_id(
-        self, project_id: uuid.UUID, *, for_update: bool = False
-    ) -> Project | None:
-        if for_update:
-            query = (
-                select(Project)
-                .where(Project.id == project_id)
-                .with_for_update()
-                .execution_options(populate_existing=True)
-            )
-            return await self._session.scalar(query)
-        return await self._session.get(Project, project_id)
 
     async def get_special_window_by_id(
         self, window_id: uuid.UUID, *, for_update: bool = False

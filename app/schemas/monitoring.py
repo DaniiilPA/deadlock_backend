@@ -55,6 +55,17 @@ class CameraResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class EquipmentSummary(BaseModel):
+    """Canonical contract for CameraIntervalAnalytics.equipment_summary JSONB payload."""
+
+    required: dict[str, int] = Field(default_factory=dict)
+    allowed: list[str] = Field(default_factory=list)
+    detected_unique: dict[str, int] = Field(default_factory=dict)
+    idle_breakdown: dict[str, int] = Field(default_factory=dict)
+
+    model_config = ConfigDict(extra="allow")
+
+
 class IntervalAnalyticsResponse(BaseModel):
     id: uuid.UUID
     project_id: uuid.UUID
@@ -66,7 +77,7 @@ class IntervalAnalyticsResponse(BaseModel):
     active_equipment_count: int
     idle_equipment_count: int
     required_equipment_count: int
-    equipment_summary: dict[str, Any] | list[dict[str, Any]]
+    equipment_summary: EquipmentSummary | list[dict[str, Any]]
     notes: str | None
     created_at: datetime
 
@@ -81,7 +92,7 @@ class CameraSnapshotResponse(BaseModel):
     raw_image_base64: str | None = None
     annotated_image_base64: str | None = None
     detection_count: int = 0
-    detected_classes_ru: list[str] = []
+    detected_classes_ru: list[str] = Field(default_factory=list)
 
     model_config = ConfigDict(from_attributes=True)
 

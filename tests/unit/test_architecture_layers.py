@@ -142,3 +142,36 @@ def test_auth_and_forbidden_exceptions_live_in_core_exceptions():
     assert exc.status_code == 403
     assert exc.code == "FORBIDDEN"
     assert exc.message == "Доступ запрещён"
+
+
+def test_schemas_have_no_mutable_list_or_dict_defaults():
+    """Ensure Pydantic models use Field(default_factory=...) instead of mutable defaults."""
+    mutable_nodes = (ast.List, ast.Dict, ast.Set)
+    for py_file in _iter_python_files("schemas"):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ClassDef):
+                continue
+            for stmt in node.body:
+                if not isinstance(stmt, ast.AnnAssign) or stmt.value is None:
+                    continue
+                if isinstance(stmt.value, mutable_nodes):
+                    raise AssertionError(
+                        f"Mutable default in {py_file.name}:{stmt.lineno} ({node.name})"
+                    )
+                if isinstance(stmt.value, ast.Call):
+                    func = stmt.value.func
+                    is_field = (isinstance(func, ast.Name) and func.id == "Field") or (
+                        isinstance(func, ast.Attribute) and func.attr == "Field"
+                    )
+                    if is_field:
+                        if stmt.value.args and isinstance(stmt.value.args[0], mutable_nodes):
+                            raise AssertionError(
+                                f"Mutable Field(...) default in {py_file.name}:{stmt.lineno} ({node.name})"
+                            )
+                        for kw in stmt.value.keywords:
+                            if kw.arg == "default" and isinstance(kw.value, mutable_nodes):
+                                raise AssertionError(
+                                    f"Mutable Field(default=...) in {py_file.name}:{stmt.lineno} ({node.name})"
+                                )
+

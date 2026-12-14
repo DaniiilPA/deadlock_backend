@@ -1,3 +1,5 @@
+from dataclasses import dataclass
+from datetime import datetime
 import uuid
 from typing import Sequence
 from sqlalchemy import (
@@ -12,21 +14,41 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.permissions import STAFF_PROJECT_ROLES
+from app.core.utils import ACTIVE_STAGE_PROGRESS_CAP
 from app.db.models import (
     Alert,
     Project,
     ProjectAssignment,
     ProjectSchedule,
     ProjectType,
-    SystemSetting,
 )
+
+
+@dataclass(slots=True, frozen=True)
+class ProjectRegistryRow:
+    project: Project
+    current_stage_name: str | None
+    physical_progress_percent: float
+    min_start_date: datetime | None
+    max_end_date: datetime | None
+    critical_alerts_count: int
 
 
 class ProjectRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def get_by_id(self, project_id: uuid.UUID) -> Project | None:
+    async def get_by_id(
+        self, project_id: uuid.UUID, *, for_update: bool = False
+    ) -> Project | None:
+        if for_update:
+            stmt = (
+                select(Project)
+                .where(Project.id == project_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            return await self._session.scalar(stmt)
         return await self._session.get(Project, project_id)
 
     async def get_active_project_ids(self) -> list[uuid.UUID]:
@@ -61,7 +83,7 @@ class ProjectRepository:
         type_id: uuid.UUID | None = None,
         limit: int = 50,
         offset: int = 0,
-    ) -> Sequence[tuple]:
+    ) -> list[ProjectRegistryRow]:
         current_stage_subq = (
             select(ProjectSchedule.substage_name)
             .where(
@@ -117,7 +139,7 @@ class ProjectRepository:
                         func.least(
                             func.extract("epoch", func.now())
                             - func.extract("epoch", ProjectSchedule.base_start_date),
-                            stage_duration_expr * 0.95,
+                            stage_duration_expr * ACTIVE_STAGE_PROGRESS_CAP,
                         ),
                         0.0,
                     ),
@@ -192,7 +214,18 @@ class ProjectRepository:
             query = query.where(Project.type_id == type_id)
 
         query = query.limit(limit).offset(offset)
-        return (await self._session.execute(query)).all()
+        rows = (await self._session.execute(query)).all()
+        return [
+            ProjectRegistryRow(
+                project=row[0],
+                current_stage_name=row[1],
+                physical_progress_percent=float(row[2] or 0.0),
+                min_start_date=row[3],
+                max_end_date=row[4],
+                critical_alerts_count=int(row[5] or 0),
+            )
+            for row in rows
+        ]
 
     async def get_assignment(
         self, project_id: uuid.UUID, user_id: uuid.UUID
@@ -220,12 +253,6 @@ class ProjectRepository:
 
     async def delete_assignment(self, assignment: ProjectAssignment) -> None:
         await self._session.delete(assignment)
-
-    async def get_project_settings(
-        self, project_id: uuid.UUID
-    ) -> SystemSetting | None:
-        query = select(SystemSetting).where(SystemSetting.project_id == project_id)
-        return await self._session.scalar(query)
 
     def add(self, entity) -> None:
         self._session.add(entity)

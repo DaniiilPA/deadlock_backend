@@ -20,19 +20,6 @@ class MonitoringRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def get_project_by_id(
-        self, project_id: uuid.UUID, *, for_update: bool = False
-    ) -> Project | None:
-        if for_update:
-            stmt = (
-                select(Project)
-                .where(Project.id == project_id)
-                .with_for_update()
-                .execution_options(populate_existing=True)
-            )
-            return await self._session.scalar(stmt)
-        return await self._session.get(Project, project_id)
-
     async def get_camera_by_id(
         self, camera_id: uuid.UUID, *, for_update: bool = False
     ) -> Camera | None:

@@ -99,12 +99,9 @@ class ProjectService:
         now = datetime.now(timezone.utc)
 
         for row in rows:
-            proj = row[0]
-            stage_name = row[1]
-            physical_progress = float(row[2] or 0.0)
-            min_start = row[3]
-            max_end = row[4]
-            critical_alerts = int(row[5] or 0)
+            proj = row.project
+            min_start = row.min_start_date
+            max_end = row.max_end_date
 
             # Календарное время: расчет по двум готовым датам
             time_elapsed = 0.0
@@ -124,10 +121,10 @@ class ProjectService:
                     schedule_status=proj.schedule_status,
                     current_alert_level=proj.current_alert_level,
                     current_special_status=proj.current_special_status,
-                    current_stage_name=stage_name,
-                    physical_progress_percent=physical_progress,
+                    current_stage_name=row.current_stage_name,
+                    physical_progress_percent=row.physical_progress_percent,
                     time_elapsed_percent=time_elapsed,
-                    critical_alerts_count=critical_alerts,
+                    critical_alerts_count=row.critical_alerts_count,
                     created_at=proj.created_at,
                 )
             )
@@ -215,52 +212,7 @@ class ProjectService:
         self, project_id: uuid.UUID, data: SystemSettingsUpdate
     ) -> SystemSetting:
         await self.get_project(project_id)
-        settings = await self._repo.get_project_settings(project_id)
-
-        if not settings:
-            inherited = await self._dict_service.get_global_settings()
-            settings = SystemSetting(
-                project_id=project_id,
-                yellow_to_red_timeout_hours=data.yellow_to_red_timeout_hours,
-                idle_threshold_minutes=data.idle_threshold_minutes,
-                frame_retention_days=data.frame_retention_days,
-                work_day_start_hour=(
-                    data.work_day_start_hour
-                    if data.work_day_start_hour is not None
-                    else inherited.work_day_start_hour
-                ),
-                work_day_end_hour=(
-                    data.work_day_end_hour
-                    if data.work_day_end_hour is not None
-                    else inherited.work_day_end_hour
-                ),
-                site_timezone=(
-                    data.site_timezone
-                    if data.site_timezone is not None
-                    else inherited.site_timezone
-                ),
-            )
-            self._repo.add(settings)
-            try:
-                await self._session.commit()
-                return settings
-            except IntegrityError:
-                await self._session.rollback()
-                settings = await self._repo.get_project_settings(project_id)
-                if not settings:
-                    raise
-
-        settings.yellow_to_red_timeout_hours = data.yellow_to_red_timeout_hours
-        settings.idle_threshold_minutes = data.idle_threshold_minutes
-        settings.frame_retention_days = data.frame_retention_days
-        if data.work_day_start_hour is not None:
-            settings.work_day_start_hour = data.work_day_start_hour
-        if data.work_day_end_hour is not None:
-            settings.work_day_end_hour = data.work_day_end_hour
-        if data.site_timezone is not None:
-            settings.site_timezone = data.site_timezone
-        await self._session.commit()
-        return settings
+        return await self._dict_service.upsert_settings(data, project_id=project_id)
 
     async def get_settings(self, project_id: uuid.UUID) -> SystemSetting:
         await self.get_project(project_id)

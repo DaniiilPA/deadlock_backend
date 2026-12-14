@@ -92,9 +92,11 @@ class ScheduleResponse(BaseModel):
     actual_end_date: datetime | None = None
     status: ScheduleStatusEnum
     is_critical_path: bool = False
-    allowed_equipment: list[str] = []
+    allowed_equipment: list[str] = Field(default_factory=list)
     alerts_and_risks: str | None = None
-    equipment_requirements: list[StageEquipmentRequirementResponse] = []
+    equipment_requirements: list[StageEquipmentRequirementResponse] = Field(
+        default_factory=list
+    )
 
     model_config = ConfigDict(from_attributes=True)
 

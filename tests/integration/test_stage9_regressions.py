@@ -461,8 +461,10 @@ async def test_sync_stage_statuses_blocks_auto_start_over_delayed_and_avoids_loc
     await db_session.commit()
 
     # Deterministic ordering of active project IDs prevents AB-BA deadlocks across workers
+    from app.repositories.project_repo import ProjectRepository
+
     sched_repo = ScheduleRepository(db_session)
-    active_ids = await sched_repo.get_active_project_ids()
+    active_ids = await ProjectRepository(db_session).get_active_project_ids()
     assert active_ids == sorted(active_ids)
     assert project.id in active_ids and other_project.id in active_ids
 

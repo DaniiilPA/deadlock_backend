@@ -40,7 +40,7 @@ class OrangeStatusReportCreate(BaseModel):
         decimal_places=2,
     )
     responsible_party: str | None = Field(default=None, max_length=500)
-    summary_meta: dict[str, Any] = {}
+    summary_meta: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("responsible_party", mode="before")
     @classmethod

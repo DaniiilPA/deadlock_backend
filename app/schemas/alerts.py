@@ -33,6 +33,39 @@ class AlertResolveRequest(BaseModel):
         return value
 
 
+class AlertViolationItem(BaseModel):
+    """Canonical contract for one violation inside Alert.details['violations']."""
+
+    type: str
+    severity: AlertSeverityLiteral | str
+    message: str = ""
+    schedule_id: str | None = None
+    frame_id: str | None = None
+    created_at: str | None = None
+    escalate_at: str | None = None
+    yellow_escalated_at: str | None = None
+    is_critical_path: bool | None = None
+    details: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("message", mode="before")
+    @classmethod
+    def coerce_null_message(cls, value: object) -> str:
+        if value is None:
+            return ""
+        return str(value)
+
+    model_config = ConfigDict(extra="allow")
+
+
+class AlertDetails(BaseModel):
+    """Canonical contract for Alert.details JSONB payload."""
+
+    violations: list[AlertViolationItem] = Field(default_factory=list)
+    recorded_during_special_status: Literal["PURPLE", "ORANGE"] | None = None
+
+    model_config = ConfigDict(extra="allow")
+
+
 class AlertResponse(BaseModel):
     id: uuid.UUID
     project_id: uuid.UUID
@@ -41,7 +74,7 @@ class AlertResponse(BaseModel):
     trigger_type: str
     status: str
     trigger_frame_id: uuid.UUID | None = None
-    details: dict[str, Any] | None = None
+    details: AlertDetails | None = None
     triggered_at: datetime
     escalate_at: datetime | None = None
     yellow_escalated_to_red_at: datetime | None = None

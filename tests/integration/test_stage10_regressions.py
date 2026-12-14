@@ -376,7 +376,10 @@ async def test_special_status_suppresses_escalation_and_clears_background_alerts
     expiring_window.target_deadline = now - timedelta(minutes=5)
     await db_session.commit()
 
-    expired_ids = await alert_svc.check_and_expire_special_statuses()
+    from app.services.special_status_service import SpecialStatusService
+
+    special_svc = SpecialStatusService(db_session)
+    expired_ids = await special_svc.check_and_expire_special_statuses()
     assert expiring_window.id in expired_ids
     await db_session.refresh(project)
     await db_session.refresh(bg_expiring)

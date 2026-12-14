@@ -45,14 +45,17 @@ from .monitoring import (
     CameraResponse,
     DetectionItem,
     EmbeddingItem,
+    EquipmentSummary,
     IntervalAnalyticsResponse,
     CameraSnapshotResponse,
     WorkerRuntimeConfig,
 )
 from .alerts import (
+    AlertDetails,
     AlertTriggerRequest,
     AlertResolveRequest,
     AlertResponse,
+    AlertViolationItem,
 )
 from .special_statuses import (
     SpecialStatusCloseRequest,
@@ -111,13 +114,16 @@ __all__ = [
     "CameraResponse",
     "DetectionItem",
     "EmbeddingItem",
+    "EquipmentSummary",
     "IntervalAnalyticsResponse",
     "CameraSnapshotResponse",
     "WorkerRuntimeConfig",
     # alerts
+    "AlertDetails",
     "AlertTriggerRequest",
     "AlertResolveRequest",
     "AlertResponse",
+    "AlertViolationItem",
     # special_statuses
     "SpecialStatusCloseRequest",
     "SpecialStatusResponse",

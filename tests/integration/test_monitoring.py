@@ -344,7 +344,8 @@ async def test_cleanup_old_frames_preserves_report_evidence_and_removes_stale_fi
     await db_session.flush()
 
     monitoring = MonitoringService(db_session)
-    report = await monitoring.cleanup_old_frames(retention_minutes=30)
+    await monitoring.update_worker_config(WorkerRuntimeConfig(frame_retention_minutes=30))
+    report = await monitoring.cleanup_frames_by_policy()
 
     assert report["db_records_deleted"] == 1
     assert report["files_deleted"] == 1

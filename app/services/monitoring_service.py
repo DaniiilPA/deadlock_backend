@@ -6,7 +6,12 @@ from typing import Any
 import uuid
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import DomainException, EntityNotFoundException, ProjectNotFoundException
+from app.core.exceptions import (
+    DomainException,
+    EntityNotFoundException,
+    ForbiddenException,
+    ProjectNotFoundException,
+)
 from app.core.imaging import image_file_to_base64, render_annotated_frame
 from app.core.permissions import has_project_access
 from app.core.url_safety import UnsafeStreamURLError, validate_camera_stream_url
@@ -17,9 +22,11 @@ from app.repositories.monitoring_repo import MonitoringRepository
 from app.repositories.project_repo import ProjectRepository
 from app.schemas.monitoring import (
     CameraCreate,
+    CameraSnapshotResponse,
     CameraUpdate,
     DetectionItem,
     EmbeddingItem,
+    EquipmentSummary,
     WorkerRuntimeConfig,
 )
 from app.services.dictionary_service import DEFAULT_FRAME_RETENTION_DAYS
@@ -83,9 +90,8 @@ class MonitoringService:
             assignment_role=assignment.role_in_project if assignment else None,
             allowed_project_roles=("foreman", "engineer"),
         ):
-            raise DomainException(
-                message="Недостаточно прав. Вы должны быть назначены прорабом или инженером на данный объект строительства",
-                status_code=403,
+            raise ForbiddenException(
+                "Недостаточно прав. Вы должны быть назначены прорабом или инженером на данный объект строительства"
             )
 
     @staticmethod
@@ -96,9 +102,7 @@ class MonitoringService:
             raise DomainException(message=str(exc), status_code=400) from exc
 
     async def create_camera(self, project_id: uuid.UUID, data: CameraCreate) -> Camera:
-        project = await self._repo.get_project_by_id(project_id)
-        if not project:
-            raise ProjectNotFoundException(project_id)
+        await self._ensure_project_exists(project_id)
 
         safe_url = self._validate_stream_url(data.stream_url)
         camera = Camera(
@@ -139,7 +143,7 @@ class MonitoringService:
         await self._check_camera_permission(initial, current_user)
 
         # Lock Project -> Camera to serialize with vision inserts and alert mutations
-        await self._repo.get_project_by_id(initial.project_id, for_update=True)
+        await self._project_repo.get_by_id(initial.project_id, for_update=True)
         camera = await self._repo.get_camera_by_id(camera_id, for_update=True)
         if not camera:
             raise EntityNotFoundException(f"Камера {camera_id} не найдена")
@@ -195,11 +199,14 @@ class MonitoringService:
         active_equipment_count: int,
         idle_equipment_count: int,
         required_equipment_count: int,
-        equipment_summary: dict[str, Any],
+        equipment_summary: EquipmentSummary | dict[str, Any],
         compliance_status: str,
         notes: str | None = None,
         commit: bool = True,
     ) -> CameraIntervalAnalytics:
+        validated_summary = EquipmentSummary.model_validate(
+            equipment_summary
+        ).model_dump()
         record = CameraIntervalAnalytics(
             project_id=project_id,
             schedule_id=schedule_id,
@@ -209,7 +216,7 @@ class MonitoringService:
             active_equipment_count=active_equipment_count,
             idle_equipment_count=idle_equipment_count,
             required_equipment_count=required_equipment_count,
-            equipment_summary=equipment_summary,
+            equipment_summary=validated_summary,
             compliance_status=compliance_status,
             notes=notes,
         )
@@ -238,28 +245,6 @@ class MonitoringService:
         )
         await self._session.commit()
         return WorkerRuntimeConfig.model_validate(row)
-
-    async def cleanup_old_frames(
-        self,
-        retention_minutes: int,
-        *,
-        now: datetime | None = None,
-    ) -> dict:
-        current_time = ensure_utc(now) or datetime.now(timezone.utc)
-        cutoff = current_time - timedelta(minutes=retention_minutes)
-
-        paths = list(await self._repo.delete_frames_before(cutoff))
-        await self._session.commit()
-
-        deleted_files, missing_files = await asyncio.to_thread(_delete_files_sync, paths)
-
-        return {
-            "retention_minutes": retention_minutes,
-            "cutoff": cutoff.isoformat(),
-            "db_records_deleted": len(paths),
-            "files_deleted": deleted_files,
-            "files_missing": missing_files,
-        }
 
     async def cleanup_frames_by_policy(
         self,
@@ -312,7 +297,7 @@ class MonitoringService:
         return list(await self._repo.list_interval_analytics(project_id, limit, offset))
 
     async def _ensure_project_exists(self, project_id: uuid.UUID) -> None:
-        project = await self._repo.get_project_by_id(project_id)
+        project = await self._project_repo.get_by_id(project_id)
         if not project:
             raise ProjectNotFoundException(project_id)
 
@@ -337,7 +322,7 @@ class MonitoringService:
 
     async def get_project_cameras_snapshots(
         self, project_id: uuid.UUID
-    ) -> list[dict]:
+    ) -> list[CameraSnapshotResponse]:
         await self._ensure_project_exists(project_id)
 
         cameras = await self._repo.get_cameras_by_project_id(project_id)
@@ -348,7 +333,7 @@ class MonitoringService:
         latest_frames = await self._repo.get_latest_frames_for_all_cameras(project_id)
         frames_map = {f.camera_id: f for f in latest_frames}
 
-        result: list[dict[str, Any]] = []
+        result: list[CameraSnapshotResponse] = []
         for cam in cameras:
             frame = frames_map.get(cam.id)
             raw_b64: str | None = None
@@ -369,15 +354,17 @@ class MonitoringService:
                     captured_at = frame.captured_at
                     det_count = len(dets)
 
-            result.append({
-                "camera_id": cam.id,
-                "stream_url": cam.stream_url,
-                "is_active": cam.is_active,
-                "captured_at": captured_at,
-                "raw_image_base64": raw_b64,
-                "annotated_image_base64": annotated_b64,
-                "detection_count": det_count,
-                "detected_classes_ru": classes_ru,
-            })
+            result.append(
+                CameraSnapshotResponse(
+                    camera_id=cam.id,
+                    stream_url=cam.stream_url,
+                    is_active=cam.is_active,
+                    captured_at=captured_at,
+                    raw_image_base64=raw_b64,
+                    annotated_image_base64=annotated_b64,
+                    detection_count=det_count,
+                    detected_classes_ru=classes_ru,
+                )
+            )
 
         return result

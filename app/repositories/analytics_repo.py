@@ -10,7 +10,6 @@ from app.db.models import (
     OrangeStatusReport,
     Project,
     ProjectSchedule,
-    SpecialStatusWindow,
     User,
 )
 
@@ -28,20 +27,6 @@ class AnalyticsRepository:
                     ProjectSchedule.equipment_requirements
                 ),
             )
-        )
-        return await self._session.scalar(query)
-
-    async def get_active_special_status_window(
-        self, project_id: uuid.UUID
-    ) -> SpecialStatusWindow | None:
-        query = (
-            select(SpecialStatusWindow)
-            .where(
-                SpecialStatusWindow.project_id == project_id,
-                SpecialStatusWindow.actual_end_time.is_(None),
-            )
-            .order_by(SpecialStatusWindow.start_time.desc())
-            .limit(1)
         )
         return await self._session.scalar(query)
 
@@ -81,33 +66,36 @@ class AnalyticsRepository:
 
     async def get_department_counts(self) -> dict[str, int]:
         # Projects in PURPLE/ORANGE special status have alert_level='GREEN' and must not be double-counted
-        alert_query = (
-            select(Project.current_alert_level, func.count(Project.id))
-            .where(
-                or_(
-                    Project.current_special_status.is_(None),
-                    Project.current_special_status.notin_(("PURPLE", "ORANGE")),
-                )
-            )
-            .group_by(Project.current_alert_level)
+        not_special = or_(
+            Project.current_special_status.is_(None),
+            Project.current_special_status.notin_(("PURPLE", "ORANGE")),
         )
-        alert_counts = dict((await self._session.execute(alert_query)).all())
-
-        special_query = select(
-            Project.current_special_status, func.count(Project.id)
-        ).group_by(Project.current_special_status)
-        special_counts = dict((await self._session.execute(special_query)).all())
-
-        total_query = select(func.count(Project.id))
-        total_projects = await self._session.scalar(total_query) or 0
-
+        stmt = select(
+            func.count(Project.id).label("total_projects"),
+            func.count(Project.id)
+            .filter(not_special, Project.current_alert_level == "GREEN")
+            .label("green_count"),
+            func.count(Project.id)
+            .filter(not_special, Project.current_alert_level == "YELLOW")
+            .label("yellow_count"),
+            func.count(Project.id)
+            .filter(not_special, Project.current_alert_level == "RED")
+            .label("red_count"),
+            func.count(Project.id)
+            .filter(Project.current_special_status == "PURPLE")
+            .label("purple_count"),
+            func.count(Project.id)
+            .filter(Project.current_special_status == "ORANGE")
+            .label("orange_count"),
+        )
+        row = (await self._session.execute(stmt)).one()
         return {
-            "total_projects": total_projects,
-            "green_count": alert_counts.get("GREEN", 0),
-            "yellow_count": alert_counts.get("YELLOW", 0),
-            "red_count": alert_counts.get("RED", 0),
-            "purple_count": special_counts.get("PURPLE", 0),
-            "orange_count": special_counts.get("ORANGE", 0),
+            "total_projects": int(row.total_projects or 0),
+            "green_count": int(row.green_count or 0),
+            "yellow_count": int(row.yellow_count or 0),
+            "red_count": int(row.red_count or 0),
+            "purple_count": int(row.purple_count or 0),
+            "orange_count": int(row.orange_count or 0),
         }
 
     async def get_total_time_lost_hours(self) -> float:

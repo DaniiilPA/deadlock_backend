@@ -54,28 +54,43 @@ class DictionaryService:
             return project_settings
         return await self.get_global_settings()
 
-    async def update_global_settings(self, data: SystemSettingsUpdate) -> SystemSetting:
-        settings = await self._repo.get_global_settings()
+    async def upsert_settings(
+        self,
+        data: SystemSettingsUpdate,
+        *,
+        project_id: uuid.UUID | None = None,
+    ) -> SystemSetting:
+        """Create or update global (project_id=None) or per-project SystemSetting safely under races."""
+        settings = (
+            await self._repo.get_global_settings()
+            if project_id is None
+            else await self._repo.get_project_settings(project_id)
+        )
         if settings is None:
+            inherited = (
+                self._default_settings(project_id=None)
+                if project_id is None
+                else await self.get_global_settings()
+            )
             settings = SystemSetting(
-                project_id=None,
+                project_id=project_id,
                 yellow_to_red_timeout_hours=data.yellow_to_red_timeout_hours,
                 idle_threshold_minutes=data.idle_threshold_minutes,
                 frame_retention_days=data.frame_retention_days,
                 work_day_start_hour=(
                     data.work_day_start_hour
                     if data.work_day_start_hour is not None
-                    else DEFAULT_WORK_DAY_START_HOUR
+                    else inherited.work_day_start_hour
                 ),
                 work_day_end_hour=(
                     data.work_day_end_hour
                     if data.work_day_end_hour is not None
-                    else DEFAULT_WORK_DAY_END_HOUR
+                    else inherited.work_day_end_hour
                 ),
                 site_timezone=(
                     data.site_timezone
                     if data.site_timezone is not None
-                    else DEFAULT_SITE_TIMEZONE
+                    else inherited.site_timezone
                 ),
             )
             self._repo.add(settings)
@@ -84,7 +99,11 @@ class DictionaryService:
                 return settings
             except IntegrityError:
                 await self._session.rollback()
-                settings = await self._repo.get_global_settings()
+                settings = (
+                    await self._repo.get_global_settings()
+                    if project_id is None
+                    else await self._repo.get_project_settings(project_id)
+                )
                 if settings is None:
                     raise
 
@@ -99,3 +118,6 @@ class DictionaryService:
             settings.site_timezone = data.site_timezone
         await self._session.commit()
         return settings
+
+    async def update_global_settings(self, data: SystemSettingsUpdate) -> SystemSetting:
+        return await self.upsert_settings(data, project_id=None)

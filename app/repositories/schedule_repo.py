@@ -1,36 +1,20 @@
-from datetime import datetime
 import uuid
 from sqlalchemy import select, delete
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.db.models import (
-    Alert,
     EquipmentType,
     Project,
     ProjectSchedule,
     StageEquipmentRequirement,
     StageTemplate,
-    SpecialStatusWindow,
 )
 
 
 class ScheduleRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
-
-    async def get_project_by_id(
-        self, project_id: uuid.UUID, *, for_update: bool = False
-    ) -> Project | None:
-        if for_update:
-            query = (
-                select(Project)
-                .where(Project.id == project_id)
-                .with_for_update()
-                .execution_options(populate_existing=True)
-            )
-            return await self._session.scalar(query)
-        return await self._session.get(Project, project_id)
 
     async def get_project_status(
         self, project_id: uuid.UUID
@@ -65,34 +49,6 @@ class ScheduleRepository:
             return set()
         stmt = select(EquipmentType.code).where(EquipmentType.code.in_(codes))
         return set((await self._session.scalars(stmt)).all())
-
-    async def get_active_project_ids(self) -> list[uuid.UUID]:
-        stmt = (
-            select(Project.id)
-            .where(Project.status == "ACTIVE")
-            .order_by(Project.id.asc())
-        )
-        return list((await self._session.scalars(stmt)).all())
-
-    async def get_open_alerts_by_project(
-        self, project_id: uuid.UUID, *, for_update: bool = False
-    ) -> list[Alert]:
-        stmt = select(Alert).where(
-            Alert.project_id == project_id,
-            Alert.status == "OPEN",
-        )
-        if for_update:
-            stmt = stmt.with_for_update().execution_options(populate_existing=True)
-        return list((await self._session.scalars(stmt)).all())
-
-    async def get_open_alert_summaries(
-        self, project_id: uuid.UUID
-    ) -> list[tuple[str, datetime | None]]:
-        stmt = select(Alert.severity, Alert.triggered_at).where(
-            Alert.project_id == project_id,
-            Alert.status == "OPEN",
-        )
-        return [(row[0], row[1]) for row in (await self._session.execute(stmt)).all()]
 
     async def get_templates_by_type_id(self, type_id: uuid.UUID) -> list[StageTemplate]:
         query = (
@@ -163,19 +119,3 @@ class ScheduleRepository:
 
     def add(self, entity) -> None:
         self._session.add(entity)
-
-    async def get_active_special_window(
-        self, project_id: uuid.UUID, *, for_update: bool = False
-    ) -> SpecialStatusWindow | None:
-        query = (
-            select(SpecialStatusWindow)
-            .where(
-                SpecialStatusWindow.project_id == project_id,
-                SpecialStatusWindow.actual_end_time.is_(None),
-            )
-            .order_by(SpecialStatusWindow.start_time.desc())
-            .limit(1)
-        )
-        if for_update:
-            query = query.with_for_update().execution_options(populate_existing=True)
-        return await self._session.scalar(query)

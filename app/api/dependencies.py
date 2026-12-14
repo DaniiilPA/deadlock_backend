@@ -1,11 +1,16 @@
 import uuid
 from typing import Annotated
-from fastapi import Depends, HTTPException, Request, status
+from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.exceptions import UnauthorizedException
+from app.core.exceptions import (
+    EntityNotFoundException,
+    ForbiddenException,
+    ProjectNotFoundException,
+    UnauthorizedException,
+)
 from app.core.permissions import has_project_access
 from app.core.security import decode_access_token
 from app.db.models import User
@@ -69,9 +74,8 @@ def require_roles(*allowed_roles: str):
         has_permission = any(role in current_user.roles for role in allowed_roles)
         if not has_permission:
             roles_str = ", ".join(allowed_roles)
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Недостаточно прав. Требуется глобальная роль: {roles_str}",
+            raise ForbiddenException(
+                f"Недостаточно прав. Требуется глобальная роль: {roles_str}"
             )
         return current_user
 
@@ -89,10 +93,7 @@ def require_project_access(*allowed_project_roles: str):
 
         project = await project_repo.get_by_id(project_id)
         if not project:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Объект строительства не найден",
-            )
+            raise ProjectNotFoundException(project_id)
 
         assignment = await project_repo.get_assignment(project_id, current_user.id)
         if not has_project_access(
@@ -106,10 +107,7 @@ def require_project_access(*allowed_project_roles: str):
                 detail = f"Недостаточно прав на объекте. Требуется роль: {roles_str}"
             else:
                 detail = "Вы не назначены на данный объект строительства"
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=detail,
-            )
+            raise ForbiddenException(detail)
 
         return current_user
 
@@ -128,10 +126,7 @@ def require_window_access(*allowed_project_roles: str):
         alert_repo = AlertRepository(db)
         window = await alert_repo.get_special_window_by_id(window_id)
         if not window:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Окно специального статуса не найдено",
-            )
+            raise EntityNotFoundException("Окно специального статуса не найдено")
 
         project_repo = ProjectRepository(db)
         project = await project_repo.get_by_id(window.project_id)
@@ -147,10 +142,7 @@ def require_window_access(*allowed_project_roles: str):
                 detail = f"Недостаточно прав на объекте. Требуется роль: {roles_str}"
             else:
                 detail = "Вы не назначены на данный объект строительства"
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=detail,
-            )
+            raise ForbiddenException(detail)
 
         return current_user
 

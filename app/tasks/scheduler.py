@@ -6,6 +6,7 @@ from app.services.alert_service import AlertService
 from app.services.auth_service import AuthService
 from app.services.monitoring_service import MonitoringService
 from app.services.schedule_service import ScheduleService
+from app.services.special_status_service import SpecialStatusService
 
 logger = logging.getLogger("scheduler")
 scheduler = AsyncIOScheduler()
@@ -19,7 +20,8 @@ async def check_escalations_job() -> None:
             if escalated_ids:
                 logger.info("Escalated %d alert(s) to RED: %s", len(escalated_ids), escalated_ids)
 
-            expired_window_ids = await alert_service.check_and_expire_special_statuses()
+            special_status_service = SpecialStatusService(session)
+            expired_window_ids = await special_status_service.check_and_expire_special_statuses()
             if expired_window_ids:
                 logger.info("Auto-expired %d special status window(s): %s", len(expired_window_ids), expired_window_ids)
         except Exception:
