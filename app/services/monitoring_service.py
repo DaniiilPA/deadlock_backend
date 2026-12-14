@@ -132,14 +132,24 @@ class MonitoringService:
         return camera
 
     async def delete_camera(self, camera_id: uuid.UUID, current_user: User) -> None:
-        camera = await self._repo.get_camera_by_id(camera_id)
+        initial = await self._repo.get_camera_by_id(camera_id)
+        if not initial:
+            raise EntityNotFoundException(f"Камера {camera_id} не найдена")
+
+        await self._check_camera_permission(initial, current_user)
+
+        # Lock Project -> Camera to serialize with vision inserts and alert mutations
+        await self._repo.get_project_by_id(initial.project_id, for_update=True)
+        camera = await self._repo.get_camera_by_id(camera_id, for_update=True)
         if not camera:
             raise EntityNotFoundException(f"Камера {camera_id} не найдена")
 
-        await self._check_camera_permission(camera, current_user)
-
+        frame_paths = await self._repo.get_frame_image_paths_by_camera_id(camera.id)
         await self._repo.delete_camera(camera)
         await self._session.commit()
+
+        if frame_paths:
+            await asyncio.to_thread(_delete_files_sync, frame_paths)
 
     async def record_frame_analysis(
         self,

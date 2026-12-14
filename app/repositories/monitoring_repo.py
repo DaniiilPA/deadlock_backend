@@ -1,11 +1,12 @@
 import uuid
 from datetime import datetime
 from typing import Sequence
-from sqlalchemy import Integer, cast, delete, func, select, update
+from sqlalchemy import Integer, String, cast, delete, exists, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import (
+    Alert,
     Camera,
     CameraFrameAnalysis,
     CameraIntervalAnalytics,
@@ -19,10 +20,30 @@ class MonitoringRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def get_project_by_id(self, project_id: uuid.UUID) -> Project | None:
+    async def get_project_by_id(
+        self, project_id: uuid.UUID, *, for_update: bool = False
+    ) -> Project | None:
+        if for_update:
+            stmt = (
+                select(Project)
+                .where(Project.id == project_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            return await self._session.scalar(stmt)
         return await self._session.get(Project, project_id)
 
-    async def get_camera_by_id(self, camera_id: uuid.UUID) -> Camera | None:
+    async def get_camera_by_id(
+        self, camera_id: uuid.UUID, *, for_update: bool = False
+    ) -> Camera | None:
+        if for_update:
+            stmt = (
+                select(Camera)
+                .where(Camera.id == camera_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            return await self._session.scalar(stmt)
         return await self._session.get(Camera, camera_id)
 
     async def get_cameras_by_project_id(
@@ -33,6 +54,15 @@ class MonitoringRepository:
             query = query.where(Camera.is_active.is_(True))
         query = query.order_by(Camera.created_at.asc())
         return (await self._session.scalars(query)).all()
+
+    async def get_frame_image_paths_by_camera_id(
+        self, camera_id: uuid.UUID
+    ) -> list[str]:
+        stmt = select(CameraFrameAnalysis.image_path).where(
+            CameraFrameAnalysis.camera_id == camera_id,
+            CameraFrameAnalysis.image_path.is_not(None),
+        )
+        return [path for path in (await self._session.scalars(stmt)).all() if path]
 
     async def delete_camera(self, camera: Camera) -> None:
         await self._session.delete(camera)
@@ -97,11 +127,27 @@ class MonitoringRepository:
             Integer,
         )
         retention_interval = func.make_interval(0, 0, 0, effective_days)
+        violation_frame_match = Alert.details["violations"].contains(
+            func.jsonb_build_array(
+                func.jsonb_build_object("frame_id", cast(CameraFrameAnalysis.id, String))
+            )
+        )
+        referenced_by_open_alert = exists(
+            select(1).where(
+                Alert.project_id == CameraFrameAnalysis.project_id,
+                Alert.status == "OPEN",
+                or_(
+                    Alert.trigger_frame_id == CameraFrameAnalysis.id,
+                    violation_frame_match,
+                ),
+            )
+        )
         stmt = (
             delete(CameraFrameAnalysis)
             .where(
                 CameraFrameAnalysis.is_saved_for_report.is_(True),
                 CameraFrameAnalysis.captured_at < (now - retention_interval),
+                ~referenced_by_open_alert,
             )
             .returning(CameraFrameAnalysis.image_path)
         )

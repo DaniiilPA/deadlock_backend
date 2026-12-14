@@ -9,9 +9,9 @@
 ## 1. Текущий статус
 
 - **Активная зона разработки:** `BackendHack/` (только бэкенд; `fruit-react/` — только read-only сверка 34 живых контрактов `src/api/rtkApi.ts`).
-- **Активная Git-ветка (`BackendHack`):** `dev` (HEAD: `403a068`, синхронизирована с `origin/dev`; `main` на `b15fc10` не тронут до финального одобрения мёрджа).
-- **Состояние проверок:** `pytest` — **161/161 passed** (`app_db_test` + `SAVEPOINT`), `ruff check app tests` — **0 ошибок**, `compileall=0`, Alembic head — `237dd5b86c97` (все миграции проверены `upgrade → downgrade → upgrade`).
-- **Текущая фаза:** **Этапы 0–8 завершены (`APPROVE` от `code-reviewer`)**, проведён глубокий 3-субагентный аудит текущего состояния, архитектуры и пайплайна (`main → dev`), всё сверено с исходным ТЗ (`логика.txt`). В работе осталось **4 небольших этапа (Этапы 9–12)**: 2 на логику/баги и 2 на чистоту архитектуры.
+- **Активная Git-ветка (`BackendHack`):** `dev` (Этап 9 завершён; `main` на `b15fc10` не тронут до финального одобрения мёрджа).
+- **Состояние проверок:** `pytest` — **166/166 passed** (`app_db_test` + `SAVEPOINT`), `ruff check app tests` — **0 ошибок**, `compileall=0`, Alembic head — `237dd5b86c97` (все миграции проверены `upgrade → downgrade → upgrade`).
+- **Текущая фаза:** **Этапы 0–9 завершены (`APPROVE` от `code-reviewer`)**. В работе осталось **3 этапа (Этапы 10–12)**: Этап 10 (ML-пайплайн и соответствие ТЗ) и Этапы 11–12 (чистота архитектуры и декомпозиция).
 - **Агентская инфраструктура:** `AGENTS.md`, `PROGRESS.md` и `.agents/` (`rules/` + `skills/`) отслеживаются в Git на ветке `dev` для работы с любого устройства.
 
 ---
@@ -44,6 +44,7 @@
 - [x] **Этап 6 (`dbea697`) — `APScheduler` в `worker` и зачистка:** перенос планировщика в `app/tasks/pipeline.py`, очистка `refresh_tokens`, `Dockerfile.mock`, удаление `test_all.py` и `DEMO_MODE`, `ruff=0` по всему репо.
 - [x] **Этап 7 (`22a3334`) — Пайплайн, улики и ночной режим:** пининг кадров-улик (`is_saved_for_report=True`), проверка magic bytes, fail-closed `ModelPipeline`, ночной `RED WORK_OFF_SCHEDULE` (с сохранением дневных `YELLOW` и защитой статических кранов/насосов), гибкий `min_idle_duration_sec` (`30с`), миграция `d36a794611aa`.
 - [x] **Этап 8 (`403a068`) — Бизнес-логика, транзакции, RBAC и валидация:** `FOR UPDATE` + partial unique `uq_active_special_window_per_project`, атомарный `cascade_shift` + синхронизация `phantom_*`, единый `has_project_access` (отзыв прав у разжалованных + `LAST_ADMIN_PROTECTED`), починка `bulk_sync` и перехода ОКС в `COMPLETED`, `Set-Cookie: Max-Age=0` при 401 на `/auth/refresh` + динамический `COOKIE_NAME`, фикс KPI `department-overview` и `days_current`, границы валидации, миграция `237dd5b86c97`.
+- [x] **Этап 9 — Надёжность БД, камер и блокировок:** защита от `ForeignKeyViolationError` по висячим `frame_id` (`_sanitize_violation_frames` в `sync_violations`, `check_and_escalate_alerts`, фильтр в `resolve_alert`), защита первичных и вторичных кадров-улик `OPEN`-алертов в `delete_expired_report_frames`, `passive_deletes=True` на `Camera` + блокировка `Project → Camera` и удаление JPEG с диска в `delete_camera`, fast-path без `FOR UPDATE`-лока в `sync_stage_statuses` + `ORDER BY Project.id ASC`, запрет автостарта `PLANNED` поверх `DELAYED`/`IN_PROGRESS`, фильтр `Project.status == "ACTIVE"` при эскалации и автозакрытие `YELLOW` при переходе ОКС в `COMPLETED`.
 
 ---
 
@@ -53,13 +54,12 @@
 
 ### Блок А. Логика и отсутствие багов
 
-- [ ] **Этап 9 — Надёжность БД, камер и блокировок («чтобы не падало на ровном месте»):**
-  - *Зачем:* закрыть реальные краши и риск deadlock на базовых сценариях (удаление камеры, закрытие этапа, несколько ОКС).
-  - Защита от вечного `ForeignKeyViolationError` по висячим `frame_id` в `Alert.details["violations"]` (`sync_violations`, `check_and_escalate_alerts`, `resolve_alert`) + запрет удаления кадров, привязанных к `OPEN`-алертам, в `delete_expired_report_frames`.
-  - `passive_deletes=True` на `Camera.frame_analyses`/`interval_analytics` + удаление JPEG-файлов с диска в `MonitoringService.delete_camera`.
-  - Фикс утечки `FOR UPDATE`-лока в `ScheduleService.sync_stage_statuses` при `commit=True` и `not changed` (явный `rollback()`) + `.order_by(Project.id.asc())` в `get_active_project_ids()`.
-  - Запрет автостарта следующего `PLANNED`-этапа поверх `DELAYED` в `sync_stage_statuses` (не ломает `POST .../start`).
-  - Фильтр `Project.status == "ACTIVE"` в `get_alerts_ready_to_escalate` + автозакрытие `YELLOW`-алерта при переходе проекта в `COMPLETED`.
+- [x] **Этап 9 — Надёжность БД, камер и блокировок («чтобы не падало на ровном месте»):**
+  - Защита от вечного `ForeignKeyViolationError` по висячим `frame_id` в `Alert.details["violations"]` (`sync_violations`, `check_and_escalate_alerts`, `resolve_alert`) + защита первичных и вторичных кадров `OPEN`-алертов в `delete_expired_report_frames`.
+  - `passive_deletes=True` на `Camera.frame_analyses`/`interval_analytics` + блокировка `Project → Camera` и удаление JPEG-файлов с диска в `MonitoringService.delete_camera`.
+  - Фикс утечки `FOR UPDATE`-лока в `ScheduleService.sync_stage_statuses` (fast-path без лока на no-op тиках и гарантированное закрытие транзакции) + `.order_by(Project.id.asc())` в `get_active_project_ids()`.
+  - Запрет автостарта следующего `PLANNED`-этапа поверх `DELAYED`/`IN_PROGRESS` в `sync_stage_statuses`.
+  - Фильтр `Project.status == "ACTIVE"` в `get_alerts_ready_to_escalate` / `check_and_escalate_alerts` + автозакрытие `YELLOW`-алерта при переходе проекта в `COMPLETED`.
 
 - [ ] **Этап 10 — Логика ML-пайплайна и соответствие ТЗ («чтобы алерты вели себя честно»):**
   - *Зачем:* устранить противоречия между текущим пайплайном и `логика.txt`, убрать ложные красные алерты на демо.
@@ -95,4 +95,4 @@
 ---
 
 ## 6. Следующий шаг
-По команде пользователя стартуем **Этап 9 — Надёжность БД, камер и блокировок** (по одному этапу за раз, с регрессионными тестами и независимым `code-reviewer`).
+Переходим к **Этапу 10 — Логика ML-пайплайна и соответствие ТЗ** (с регрессионными тестами и независимым `code-reviewer`).

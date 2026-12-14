@@ -101,6 +101,58 @@ class AlertService:
                 ids.append(fid)
         return list(dict.fromkeys(ids))
 
+    async def _sanitize_violation_frames(
+        self,
+        project_id: uuid.UUID,
+        violations: list[dict[str, Any]],
+        *,
+        fallback_frame_ids: dict[tuple[str | None, str | None], str | None] | None = None,
+    ) -> list[uuid.UUID]:
+        """Verify that violation frame_id references still exist in camera_frame_analyses
+        for this project so assigning alert.trigger_frame_id can never raise ForeignKeyViolationError."""
+        candidate_ids = self._collect_violation_frame_ids(violations)
+        if fallback_frame_ids:
+            for raw_fb in fallback_frame_ids.values():
+                fb_uid = self._parse_uuid_safe(raw_fb)
+                if fb_uid is not None and fb_uid not in candidate_ids:
+                    candidate_ids.append(fb_uid)
+
+        existing_ids = (
+            await self._monitoring_repo.get_existing_frame_ids_for_project(
+                project_id, candidate_ids
+            )
+            if candidate_ids
+            else set()
+        )
+
+        valid_ids: list[uuid.UUID] = []
+        seen: set[uuid.UUID] = set()
+        for v in violations:
+            raw_fid = v.get("frame_id")
+            fid = self._parse_uuid_safe(raw_fid)
+            if fid is not None and fid in existing_ids:
+                if fid not in seen:
+                    seen.add(fid)
+                    valid_ids.append(fid)
+                continue
+
+            replacement_uid: uuid.UUID | None = None
+            if fallback_frame_ids:
+                key = (v.get("type"), v.get("schedule_id"))
+                fb_uid = self._parse_uuid_safe(fallback_frame_ids.get(key))
+                if fb_uid is not None and fb_uid in existing_ids:
+                    replacement_uid = fb_uid
+
+            if replacement_uid is not None:
+                v["frame_id"] = str(replacement_uid)
+                if replacement_uid not in seen:
+                    seen.add(replacement_uid)
+                    valid_ids.append(replacement_uid)
+            elif raw_fid is not None:
+                v["frame_id"] = None
+
+        return valid_ids
+
     def _apply_summary_to_alert(self, alert: Alert, summary: dict) -> None:
         alert.severity = summary["severity"]
         alert.trigger_type = summary["trigger_type"]
@@ -177,6 +229,7 @@ class AlertService:
                 old_violations = [dict(v) for v in (current.details or {}).get("violations", [])]
                 kept_red = reconcile_violations(old_violations, [])
                 if kept_red:
+                    await self._sanitize_violation_frames(project_id, kept_red)
                     summary = aggregate_summary(kept_red)
                     current.details = {**(current.details or {}), "violations": kept_red}
                     flag_modified(current, "details")
@@ -185,6 +238,9 @@ class AlertService:
             return current
 
         if current is None:
+            valid_frame_ids = await self._sanitize_violation_frames(
+                project_id, new_violations
+            )
             summary = aggregate_summary(new_violations)
             alert_details: dict = {"violations": new_violations}
             if project.current_special_status in ("PURPLE", "ORANGE"):
@@ -202,12 +258,10 @@ class AlertService:
                 details=alert_details,
             )
             self._repo.add(alert)
-            evidence_frame_ids = self._collect_violation_frame_ids(
-                new_violations, extra_frame_id=alert.trigger_frame_id
-            )
-            await self._monitoring_repo.mark_frames_saved_for_report(
-                project_id, evidence_frame_ids
-            )
+            if valid_frame_ids:
+                await self._monitoring_repo.mark_frames_saved_for_report(
+                    project_id, valid_frame_ids
+                )
 
             if project.current_special_status not in ("PURPLE", "ORANGE"):
                 if summary["severity"] == "RED":
@@ -221,22 +275,28 @@ class AlertService:
             return alert
 
         old_violations = [dict(v) for v in (current.details or {}).get("violations", [])]
+        fallback_frame_ids = {
+            (v.get("type"), v.get("schedule_id")): v.get("frame_id")
+            for v in new_violations
+            if v.get("frame_id")
+        }
         merged = reconcile_violations(
             old_violations,
             new_violations,
             preserve_existing_yellow=preserve_existing_yellow,
+        )
+        valid_frame_ids = await self._sanitize_violation_frames(
+            project_id, merged, fallback_frame_ids=fallback_frame_ids
         )
         summary = aggregate_summary(merged)
 
         current.details = {**(current.details or {}), "violations": merged}
         flag_modified(current, "details")
         self._apply_summary_to_alert(current, summary)
-        evidence_frame_ids = self._collect_violation_frame_ids(
-            merged, extra_frame_id=current.trigger_frame_id
-        )
-        await self._monitoring_repo.mark_frames_saved_for_report(
-            project_id, evidence_frame_ids
-        )
+        if valid_frame_ids:
+            await self._monitoring_repo.mark_frames_saved_for_report(
+                project_id, valid_frame_ids
+            )
 
         if project.current_special_status not in ("PURPLE", "ORANGE"):
             await self._session.flush()
@@ -256,7 +316,12 @@ class AlertService:
                 # Enforce consistent lock order Project -> Alert to prevent AB-BA deadlocks and lost updates
                 project = await self._repo.get_project_by_id(project_id, for_update=True)
                 alert = await self._repo.get_alert_by_id(alert_id, for_update=True)
-                if not alert or alert.status != "OPEN":
+                if (
+                    not project
+                    or project.status != "ACTIVE"
+                    or not alert
+                    or alert.status != "OPEN"
+                ):
                     await self._session.rollback()
                     continue
 
@@ -281,11 +346,18 @@ class AlertService:
                     await self._session.rollback()
                     continue
 
+                valid_frame_ids = await self._sanitize_violation_frames(
+                    project_id, violations
+                )
                 summary = aggregate_summary(violations)
                 alert.details = {**(alert.details or {}), "violations": violations}
                 flag_modified(alert, "details")
                 self._apply_summary_to_alert(alert, summary)
                 alert.yellow_escalated_to_red_at = now
+                if valid_frame_ids:
+                    await self._monitoring_repo.mark_frames_saved_for_report(
+                        project_id, valid_frame_ids
+                    )
 
                 if project and project.current_special_status not in ("PURPLE", "ORANGE"):
                     project.current_alert_level = "RED"
@@ -367,16 +439,29 @@ class AlertService:
                     status_code=400,
                 )
 
-        evidence_ids = set(requested_evidence_ids)
-        for fid in self._collect_violation_frame_ids(
+        auto_frame_ids = self._collect_violation_frame_ids(
             (alert.details or {}).get("violations", []),
             extra_frame_id=alert.trigger_frame_id,
-        ):
-            evidence_ids.add(fid)
+        )
+        valid_auto_frame_ids = (
+            await self._monitoring_repo.get_existing_frame_ids_for_project(
+                project.id, auto_frame_ids
+            )
+            if auto_frame_ids
+            else set()
+        )
+        evidence_ids = list(
+            dict.fromkeys(
+                [
+                    *requested_evidence_ids,
+                    *(fid for fid in auto_frame_ids if fid in valid_auto_frame_ids),
+                ]
+            )
+        )
 
         if evidence_ids:
             await self._monitoring_repo.mark_frames_saved_for_report(
-                project.id, list(evidence_ids)
+                project.id, evidence_ids
             )
 
         resolution = AlertResolution(
@@ -384,7 +469,7 @@ class AlertService:
             engineer_id=current_user.id,
             action_taken=data.action_taken,
             engineer_comment=data.engineer_comment,
-            evidence_frame_ids=list(evidence_ids) or None,
+            evidence_frame_ids=evidence_ids or None,
             resolved_at=now,
         )
         self._repo.add(resolution)

@@ -69,7 +69,9 @@ class AlertRepository:
     async def get_alerts_ready_to_escalate(self, now: datetime) -> Sequence[Alert]:
         query = (
             select(Alert)
+            .join(Project, Project.id == Alert.project_id)
             .where(
+                Project.status == "ACTIVE",
                 Alert.status == "OPEN",
                 Alert.escalate_at.is_not(None),
                 Alert.escalate_at <= now,

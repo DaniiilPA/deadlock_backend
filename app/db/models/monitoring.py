@@ -54,10 +54,13 @@ class Camera(Base):
 
     project: Mapped["Project"] = relationship(back_populates="cameras")
     frame_analyses: Mapped[list["CameraFrameAnalysis"]] = relationship(
-        back_populates="camera", cascade="all, delete-orphan"
+        back_populates="camera",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
     )
     interval_analytics: Mapped[list["CameraIntervalAnalytics"]] = relationship(
-        back_populates="camera"
+        back_populates="camera",
+        passive_deletes=True,
     )
 
 

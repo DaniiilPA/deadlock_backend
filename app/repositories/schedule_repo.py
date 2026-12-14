@@ -32,6 +32,17 @@ class ScheduleRepository:
             return await self._session.scalar(query)
         return await self._session.get(Project, project_id)
 
+    async def get_project_status(
+        self, project_id: uuid.UUID
+    ) -> tuple[str, str] | None:
+        stmt = select(Project.status, Project.schedule_status).where(
+            Project.id == project_id
+        )
+        row = (await self._session.execute(stmt)).first()
+        if row is None:
+            return None
+        return str(row[0]), str(row[1])
+
     async def lock_project_status(
         self, project_id: uuid.UUID
     ) -> tuple[str, str] | None:
@@ -56,7 +67,22 @@ class ScheduleRepository:
         return set((await self._session.scalars(stmt)).all())
 
     async def get_active_project_ids(self) -> list[uuid.UUID]:
-        stmt = select(Project.id).where(Project.status == "ACTIVE")
+        stmt = (
+            select(Project.id)
+            .where(Project.status == "ACTIVE")
+            .order_by(Project.id.asc())
+        )
+        return list((await self._session.scalars(stmt)).all())
+
+    async def get_open_alerts_by_project(
+        self, project_id: uuid.UUID, *, for_update: bool = False
+    ) -> list[Alert]:
+        stmt = select(Alert).where(
+            Alert.project_id == project_id,
+            Alert.status == "OPEN",
+        )
+        if for_update:
+            stmt = stmt.with_for_update().execution_options(populate_existing=True)
         return list((await self._session.scalars(stmt)).all())
 
     async def get_open_alert_summaries(
@@ -84,13 +110,17 @@ class ScheduleRepository:
         )
         return await self._session.scalar(query)
 
-    async def get_schedules_by_project_id(self, project_id: uuid.UUID) -> list[ProjectSchedule]:
+    async def get_schedules_by_project_id(
+        self, project_id: uuid.UUID, *, populate_existing: bool = False
+    ) -> list[ProjectSchedule]:
         query = (
             select(ProjectSchedule)
             .where(ProjectSchedule.project_id == project_id)
             .options(selectinload(ProjectSchedule.equipment_requirements))
             .order_by(ProjectSchedule.sequence_order.asc())
         )
+        if populate_existing:
+            query = query.execution_options(populate_existing=True)
         return list((await self._session.scalars(query)).all())
 
     async def get_uncompleted_subsequent_stages(

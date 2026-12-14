@@ -150,6 +150,52 @@ class ScheduleService:
 
         return result
 
+    @staticmethod
+    def _apply_stage_transitions(
+        schedules: list[ProjectSchedule],
+        current_now: datetime,
+        *,
+        dry_run: bool = False,
+    ) -> bool:
+        changed = False
+        has_unfinished_previous = False
+
+        for s in schedules:
+            status = s.status
+            if status == ScheduleStatusEnum.COMPLETED.value:
+                continue
+
+            start_dt = ensure_utc(s.base_start_date)
+            end_dt = ensure_utc(s.base_end_date)
+
+            # Never auto-start a subsequent PLANNED stage while an earlier stage is still
+            # uncompleted (e.g. DELAYED or IN_PROGRESS), so manual start is never blocked.
+            if (
+                not has_unfinished_previous
+                and status == ScheduleStatusEnum.PLANNED.value
+                and start_dt is not None
+                and current_now >= start_dt
+            ):
+                status = ScheduleStatusEnum.IN_PROGRESS.value
+                if not dry_run:
+                    s.status = status
+                    s.actual_start_date = current_now
+                changed = True
+
+            if (
+                status == ScheduleStatusEnum.IN_PROGRESS.value
+                and end_dt is not None
+                and current_now > end_dt
+            ):
+                status = ScheduleStatusEnum.DELAYED.value
+                if not dry_run:
+                    s.status = status
+                changed = True
+
+            has_unfinished_previous = True
+
+        return changed
+
     async def sync_stage_statuses(
         self,
         project_id: uuid.UUID,
@@ -157,37 +203,34 @@ class ScheduleService:
         *,
         commit: bool = True,
     ) -> list[ProjectSchedule]:
-        if commit:
-            locked_status = await self._repo.lock_project_status(project_id)
-            if (
-                locked_status is None
-                or locked_status[0] != "ACTIVE"
-                or locked_status[1] != "ACTIVE"
-            ):
-                return []
+        current_now = ensure_utc(now) or datetime.now(timezone.utc)
+
+        if not commit:
+            schedules = await self._repo.get_schedules_by_project_id(project_id)
+            self._apply_stage_transitions(schedules, current_now)
+            return schedules
+
+        # Fast-path read without acquiring FOR UPDATE on the 99% no-op ticks
+        status_pair = await self._repo.get_project_status(project_id)
+        if status_pair is None or status_pair != ("ACTIVE", "ACTIVE"):
+            return []
 
         schedules = await self._repo.get_schedules_by_project_id(project_id)
-        current_now = ensure_utc(now) or datetime.now(timezone.utc)
-        changed = False
+        if not self._apply_stage_transitions(schedules, current_now, dry_run=True):
+            return schedules
 
-        for s in schedules:
-            if s.status == ScheduleStatusEnum.COMPLETED.value:
-                continue
+        # Transition is due: lock Project row, re-verify status & schedules, and commit
+        # (always ending the transaction so FOR UPDATE lock is never left dangling).
+        locked_status = await self._repo.lock_project_status(project_id)
+        if locked_status is None or locked_status != ("ACTIVE", "ACTIVE"):
+            await self._session.rollback()
+            return []
 
-            start_dt = ensure_utc(s.base_start_date)
-            end_dt = ensure_utc(s.base_end_date)
-
-            if current_now >= start_dt and s.status == ScheduleStatusEnum.PLANNED.value:
-                s.status = ScheduleStatusEnum.IN_PROGRESS.value
-                s.actual_start_date = current_now
-                changed = True
-
-            if current_now > end_dt and s.status == ScheduleStatusEnum.IN_PROGRESS.value:
-                s.status = ScheduleStatusEnum.DELAYED.value
-                changed = True
-
-        if changed and commit:
-            await self._session.commit()
+        schedules = await self._repo.get_schedules_by_project_id(
+            project_id, populate_existing=True
+        )
+        self._apply_stage_transitions(schedules, current_now)
+        await self._session.commit()
         return schedules
 
     async def sync_all_active_projects_stages(self) -> None:
@@ -467,13 +510,31 @@ class ScheduleService:
             and all(s.status == ScheduleStatusEnum.COMPLETED.value for s in all_schedules)
             and project.status != "COMPLETED"
         ):
+            completed_at = datetime.now(timezone.utc)
             project.status = "COMPLETED"
+            open_alerts = await self._repo.get_open_alerts_by_project(
+                project.id, for_update=True
+            )
+            resolved_yellow = False
+            for open_alert in open_alerts:
+                if open_alert.severity == "YELLOW":
+                    open_alert.status = "RESOLVED"
+                    open_alert.resolved_at = completed_at
+                    resolved_yellow = True
+            if resolved_yellow:
+                remaining = [a for a in open_alerts if a.status == "OPEN"]
+                if any(a.severity == "RED" for a in remaining):
+                    project.current_alert_level = "RED"
+                else:
+                    project.current_alert_level = "GREEN"
+                    project.yellow_alert_started_at = None
+
             self._repo.add(
                 AuditTrail(
                     project_id=project.id,
                     user_id=user_id,
                     action_type="PROJECT_COMPLETED",
-                    new_values={"completed_at": datetime.now(timezone.utc).isoformat()},
+                    new_values={"completed_at": completed_at.isoformat()},
                 )
             )
 
