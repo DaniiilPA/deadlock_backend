@@ -6,10 +6,24 @@ from PIL import Image, ImageDraw, ImageFont
 FONT_PATH = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 
 
+def _detect_image_mime(raw: bytes) -> str:
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return "image/webp"
+    if raw.startswith(b"BM"):
+        return "image/bmp"
+    if raw.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    return "image/jpeg"
+
+
 def image_file_to_base64(image_path: str) -> str:
     with open(image_path, "rb") as f:
-        encoded = base64.b64encode(f.read()).decode("utf-8")
-        return f"data:image/jpeg;base64,{encoded}"
+        raw = f.read()
+        mime = _detect_image_mime(raw)
+        encoded = base64.b64encode(raw).decode("utf-8")
+        return f"data:{mime};base64,{encoded}"
 
 
 def render_annotated_frame(

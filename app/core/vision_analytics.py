@@ -66,6 +66,7 @@ class MotionCounts:
     active_by_class: dict[str, int]
     idle_by_class: dict[str, int]
     moving_by_class: dict[str, int] = field(default_factory=dict)
+    idle_origin_step_by_class: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(slots=True, frozen=True)
@@ -105,6 +106,7 @@ class _Track:
     last_cx: float
     last_cy: float
     last_ar: float
+    origin_step: int = 0
     max_displacement: float = 0.0
     matched_steps: int = 0
     matched_on_last: bool = False
@@ -256,21 +258,41 @@ def analyze_camera_motion(
 
         if is_last:
             matched_last_det_indices = used_dets
+        else:
+            # Spawn tracks for detections first seen on intermediate frames (e.g. missed by YOLO on frame 0)
+            for d_idx, det in enumerate(frame_dets):
+                if d_idx not in used_dets:
+                    tracks.append(
+                        _Track(
+                            cls_name=det.cls_name,
+                            origin_cx=det.cx,
+                            origin_cy=det.cy,
+                            origin_w=det.width,
+                            origin_h=det.height,
+                            origin_ar=det.aspect_ratio,
+                            last_cx=det.cx,
+                            last_cy=det.cy,
+                            last_ar=det.aspect_ratio,
+                            origin_step=step_idx,
+                        )
+                    )
 
     active_by_class: dict[str, int] = {}
     idle_by_class: dict[str, int] = {}
     moving_by_class: dict[str, int] = {}
-    min_required_steps = max(1, (total_steps + 1) // 2)
+    idle_origin_step_by_class: dict[str, int] = {}
 
     # Classify tracked vehicles still present on the final frame
     for track in tracks:
         if not track.matched_on_last:
             continue
 
+        available_steps = max(1, total_steps - track.origin_step)
+        track_min_steps = max(1, (available_steps + 1) // 2)
         motion_threshold = max(float(idle_pixel_threshold), 0.04 * min(track.origin_w, track.origin_h))
         ar_diff = abs(track.last_ar - track.origin_ar) / track.origin_ar
         is_stationary = (
-            track.matched_steps >= min_required_steps
+            track.matched_steps >= track_min_steps
             and track.max_displacement < motion_threshold
             and ar_diff < ASPECT_RATIO_IDLE_TOLERANCE
         )
@@ -283,20 +305,26 @@ def analyze_camera_motion(
 
         if is_stationary:
             idle_by_class[track.cls_name] = idle_by_class.get(track.cls_name, 0) + 1
+            prev_origin = idle_origin_step_by_class.get(track.cls_name)
+            if prev_origin is None or track.origin_step < prev_origin:
+                idle_origin_step_by_class[track.cls_name] = track.origin_step
         else:
             active_by_class[track.cls_name] = active_by_class.get(track.cls_name, 0) + 1
             moving_by_class[track.cls_name] = moving_by_class.get(track.cls_name, 0) + 1
 
-    # Vehicles unmatched on the final frame (fast-moving or newly arrived) count once as active & moving
+    # Vehicles unmatched on the final frame (fast-moving or newly arrived) count once as active;
+    # never treat a single-frame static equipment flicker (crane/concrete_pump) as moving.
     for d_idx, det in enumerate(parsed_frames[-1]):
         if d_idx not in matched_last_det_indices:
             active_by_class[det.cls_name] = active_by_class.get(det.cls_name, 0) + 1
-            moving_by_class[det.cls_name] = moving_by_class.get(det.cls_name, 0) + 1
+            if det.cls_name not in STATIC_EQUIPMENT_CLASSES:
+                moving_by_class[det.cls_name] = moving_by_class.get(det.cls_name, 0) + 1
 
     return MotionCounts(
         active_by_class=active_by_class,
         idle_by_class=idle_by_class,
         moving_by_class=moving_by_class,
+        idle_origin_step_by_class=idle_origin_step_by_class,
     )
 
 
@@ -438,10 +466,20 @@ def analyze_project_window(
         if yellow_to_red_timeout_hours is not None
         else mismatch_escalation_hours
     )
-    effective_surplus_hours = yellow_to_red_timeout_hours
+    # Per ТЗ, EQUIPMENT_SURPLUS is "forever yellow" (never auto-escalates to RED)
+    effective_surplus_hours: int | None = None
     frames_by_cam: dict[str, list[FrameSnapshot]] = {}
     for frame in frames:
         frames_by_cam.setdefault(frame.camera_id, []).append(frame)
+
+    # Exclude offline cameras with only 1 stale/pinned frame so they cannot inject "ghost equipment"
+    eligible_frames_by_cam = {
+        cam_id: cam_frames
+        for cam_id, cam_frames in frames_by_cam.items()
+        if len(cam_frames) >= 2
+    }
+    eligible_cam_ids = set(eligible_frames_by_cam.keys())
+    eligible_frames = [f for f in frames if f.camera_id in eligible_cam_ids] or list(frames)
 
     raw_active: dict[str, int] = {}
     raw_idle: dict[str, int] = {}
@@ -451,21 +489,13 @@ def analyze_project_window(
     window_span_by_class: dict[str, float] = {}
     idle_window_start_by_class: dict[str, datetime] = {}
 
-    for cam_id, cam_frames in frames_by_cam.items():
-        if len(cam_frames) < 2:
-            continue
+    for cam_id, cam_frames in eligible_frames_by_cam.items():
         motion = analyze_camera_motion(
             [f.detections for f in cam_frames],
             idle_pixel_threshold=idle_pixel_threshold,
             ml_class_to_code=ml_class_to_code,
         )
-        first_ts = ensure_utc(cam_frames[0].captured_at)
         last_ts = ensure_utc(cam_frames[-1].captured_at)
-        cam_span_sec = (
-            max((last_ts - first_ts).total_seconds(), 0.0)
-            if first_ts is not None and last_ts is not None
-            else 0.0
-        )
 
         if motion.moving_by_class:
             moving_camera_ids.add(cam_id)
@@ -476,16 +506,24 @@ def analyze_project_window(
         for cls_name, cnt in motion.idle_by_class.items():
             raw_idle[cls_name] = raw_idle.get(cls_name, 0) + cnt
             idle_camera_ids_by_class.setdefault(cls_name, set()).add(cam_id)
-            window_span_by_class[cls_name] = max(
-                window_span_by_class.get(cls_name, 0.0), cam_span_sec
+            origin_step = motion.idle_origin_step_by_class.get(cls_name, 0)
+            origin_step = max(0, min(origin_step, len(cam_frames) - 1))
+            cls_first_ts = ensure_utc(cam_frames[origin_step].captured_at)
+            cls_span_sec = (
+                max((last_ts - cls_first_ts).total_seconds(), 0.0)
+                if cls_first_ts is not None and last_ts is not None
+                else 0.0
             )
-            if first_ts is not None:
+            window_span_by_class[cls_name] = max(
+                window_span_by_class.get(cls_name, 0.0), cls_span_sec
+            )
+            if cls_first_ts is not None:
                 prev_start = idle_window_start_by_class.get(cls_name)
-                if prev_start is None or first_ts < prev_start:
-                    idle_window_start_by_class[cls_name] = first_ts
+                if prev_start is None or cls_first_ts < prev_start:
+                    idle_window_start_by_class[cls_name] = cls_first_ts
 
     detected_unique_counts = deduplicate_equipment_across_cameras(
-        frames_by_cam,
+        eligible_frames_by_cam,
         reid_similarity_threshold=reid_similarity_threshold,
         ml_class_to_code=ml_class_to_code,
     )
@@ -592,8 +630,8 @@ def analyze_project_window(
         if min_idle_duration_sec <= 0 or observed_sec >= float(min_idle_duration_sec):
             alertable_idle_by_class[cls_name] = cnt
 
-    last_frame_id = frames[-1].frame_id if frames else None
-    moving_frame_id = _find_latest_frame_for_cameras(frames, moving_camera_ids)
+    last_frame_id = eligible_frames[-1].frame_id if eligible_frames else None
+    moving_frame_id = _find_latest_frame_for_cameras(eligible_frames, moving_camera_ids)
     candidate_violations: list[AlertTriggerRequest] = []
 
     if is_night_hours:
@@ -689,12 +727,15 @@ def analyze_project_window(
             idle_cam_ids: set[str] = set()
             for cls_name in alertable_idle_by_class:
                 idle_cam_ids.update(idle_camera_ids_by_class.get(cls_name, set()))
-            idle_frame_id = _find_latest_frame_for_cameras(frames, idle_cam_ids)
+            idle_frame_id = _find_latest_frame_for_cameras(eligible_frames, idle_cam_ids)
             alertable_total_idle = sum(alertable_idle_by_class.values())
             idle_list_str = ", ".join(
                 f"{cls_name} ({cnt} шт.)"
                 for cls_name, cnt in sorted(alertable_idle_by_class.items())
             )
+            # Per ТЗ, idle of ONLY auxiliary (allowed_equipment, non-required) machines is "forever yellow"
+            has_required_idle = any(cls_name in req_map for cls_name in alertable_idle_by_class)
+            idle_escalation = effective_idle_hours if has_required_idle else None
             candidate_violations.append(
                 AlertTriggerRequest(
                     project_id=project_id,
@@ -702,7 +743,7 @@ def analyze_project_window(
                     severity="YELLOW",
                     trigger_type="EQUIPMENT_IDLE",
                     trigger_frame_id=idle_frame_id,
-                    escalation_hours=effective_idle_hours,
+                    escalation_hours=idle_escalation,
                     details={
                         "message": f"Зафиксирован технологический простой техники: {idle_list_str}",
                         "idle_equipment": alertable_idle_by_class,
@@ -713,7 +754,7 @@ def analyze_project_window(
 
         if unauthorized_equipment:
             mismatch_frame_id = _find_latest_frame_with_classes(
-                frames, set(unauthorized_equipment), ml_class_to_code
+                eligible_frames, set(unauthorized_equipment), ml_class_to_code
             )
             unauth_str = ", ".join(f"«{t}»" for t in unauthorized_equipment)
             candidate_violations.append(
@@ -733,7 +774,7 @@ def analyze_project_window(
 
         if surplus_equipment:
             surplus_frame_id = _find_latest_frame_with_classes(
-                frames, set(surplus_equipment.keys()), ml_class_to_code
+                eligible_frames, set(surplus_equipment.keys()), ml_class_to_code
             )
             surplus_str = ", ".join(
                 f"{t} (+{cnt} шт.)" for t, cnt in surplus_equipment.items()

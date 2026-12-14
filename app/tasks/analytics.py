@@ -3,7 +3,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 import logging
 import uuid
-from sqlalchemy import desc, select
+from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -92,6 +92,11 @@ class IdleDurationTracker:
             for key in [k for k in self._state if k[0] == project_id]:
                 self._state.pop(key, None)
 
+    def retain_projects(self, active_project_ids: set[uuid.UUID]) -> None:
+        """Evict tracked idle state for projects that are no longer ACTIVE."""
+        for key in [k for k in self._state if k[0] not in active_project_ids]:
+            self._state.pop(key, None)
+
 
 _default_idle_tracker = IdleDurationTracker()
 
@@ -130,30 +135,60 @@ async def process_project_analytics(
             None,
         )
     if not current_stage:
+        tracker.clear(project.id)
+        return None
+
+    active_cam_ids = [cam.id for cam in project.cameras if cam.is_active]
+    if not active_cam_ids:
+        tracker.clear(project.id)
         return None
 
     effective_settings = await dict_svc.get_effective_settings(project.id)
     lookback_cutoff = now - timedelta(minutes=effective_settings.idle_threshold_minutes)
 
-    needed_limit = cfg.window_frames_count * max(len(project.cameras), 1)
-    frames_stmt = (
-        select(CameraFrameAnalysis)
+    ranked_subq = (
+        select(
+            CameraFrameAnalysis.id.label("frame_id"),
+            func.row_number()
+            .over(
+                partition_by=CameraFrameAnalysis.camera_id,
+                order_by=(
+                    desc(CameraFrameAnalysis.captured_at),
+                    desc(CameraFrameAnalysis.id),
+                ),
+            )
+            .label("rn"),
+        )
         .where(
             CameraFrameAnalysis.project_id == project.id,
+            CameraFrameAnalysis.camera_id.in_(active_cam_ids),
             CameraFrameAnalysis.processed_at.is_not(None),
             CameraFrameAnalysis.captured_at >= lookback_cutoff,
         )
-        .order_by(desc(CameraFrameAnalysis.captured_at))
-        .limit(needed_limit)
+        .subquery()
     )
-    frames = list(reversed((await session.scalars(frames_stmt)).all()))
+    frames_stmt = (
+        select(CameraFrameAnalysis)
+        .join(ranked_subq, CameraFrameAnalysis.id == ranked_subq.c.frame_id)
+        .where(ranked_subq.c.rn <= cfg.window_frames_count)
+        .order_by(
+            CameraFrameAnalysis.captured_at.asc(),
+            CameraFrameAnalysis.id.asc(),
+        )
+    )
+    frames = list((await session.scalars(frames_stmt)).all())
     if len(frames) < 2:
+        tracker.clear(project.id)
         return None
 
-    # Require at least one camera with >= 2 frames so motion analysis does not emit bogus 0/0 on tick 1
+    # Require at least one active camera with >= 2 frames and drop single-frame cameras so
+    # an offline or newly-booted 1-frame camera cannot skew interval_start/interval_end/latest_frame_ts.
     cam_counts = Counter(f.camera_id for f in frames)
-    if not any(cnt >= 2 for cnt in cam_counts.values()):
+    eligible_cam_ids = {cid for cid, cnt in cam_counts.items() if cnt >= 2}
+    if not eligible_cam_ids:
+        tracker.clear(project.id)
         return None
+    frames = [f for f in frames if f.camera_id in eligible_cam_ids]
 
     snapshots = [
         FrameSnapshot(
@@ -171,8 +206,13 @@ async def process_project_analytics(
         for r in current_stage.equipment_requirements
     }
 
+    # Measure idle duration against the latest captured frame timestamp (not wall-clock `now`)
+    # so an offline camera whose frames stopped arriving can never trigger false EQUIPMENT_IDLE.
+    latest_frame_ts = ensure_utc(frames[-1].captured_at) or now
     max_gap_sec = float(max(cfg.analytics_interval_sec * 10, 120))
-    idle_durations = tracker.get_durations(project.id, now, max_gap_sec=max_gap_sec)
+    idle_durations = tracker.get_durations(
+        project.id, latest_frame_ts, max_gap_sec=max_gap_sec
+    )
 
     analysis = analyze_project_window(
         project_id=project.id,
@@ -229,7 +269,7 @@ async def process_project_analytics(
         project.id,
         {} if (night_now or current_stage.status == "PLANNED") else analysis.idle_by_class,
         window_start_by_class=analysis.idle_window_start_by_class,
-        now=now,
+        now=latest_frame_ts,
     )
     return analysis
 
@@ -289,6 +329,8 @@ async def run_analytics_once(
             await session.rollback()
             logger.error("Ошибка аналитики проекта %s: %s", project_id, exc)
 
+    tracker_to_prune = idle_tracker if idle_tracker is not None else _default_idle_tracker
+    tracker_to_prune.retain_projects(set(project_ids))
     return processed
 
 

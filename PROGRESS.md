@@ -9,9 +9,9 @@
 ## 1. Текущий статус
 
 - **Активная зона разработки:** `BackendHack/` (только бэкенд; `fruit-react/` — только read-only сверка 34 живых контрактов `src/api/rtkApi.ts`).
-- **Активная Git-ветка (`BackendHack`):** `dev` (Этап 9 завершён; `main` на `b15fc10` не тронут до финального одобрения мёрджа).
-- **Состояние проверок:** `pytest` — **166/166 passed** (`app_db_test` + `SAVEPOINT`), `ruff check app tests` — **0 ошибок**, `compileall=0`, Alembic head — `237dd5b86c97` (все миграции проверены `upgrade → downgrade → upgrade`).
-- **Текущая фаза:** **Этапы 0–9 завершены (`APPROVE` от `code-reviewer`)**. В работе осталось **3 этапа (Этапы 10–12)**: Этап 10 (ML-пайплайн и соответствие ТЗ) и Этапы 11–12 (чистота архитектуры и декомпозиция).
+- **Активная Git-ветка (`BackendHack`):** `dev` (Этапы 9 и 10 завершены; `main` на `b15fc10` не тронут до финального одобрения мёрджа).
+- **Состояние проверок:** `pytest` — **178/178 passed** (`app_db_test` + `SAVEPOINT`), `ruff check app tests` — **0 ошибок**, `compileall=0`, Alembic head — `237dd5b86c97` (все миграции проверены `upgrade → downgrade → upgrade`).
+- **Текущая фаза:** **Этапы 0–10 завершены (`APPROVE` от `code-reviewer`)**, Блок А («Логика и отсутствие багов») закрыт полностью. В работе осталось **2 этапа Блока Б (Этапы 11–12)**: чистота границ слоёв и декомпозиция сервисов/репозиториев/схем.
 - **Агентская инфраструктура:** `AGENTS.md`, `PROGRESS.md` и `.agents/` (`rules/` + `skills/`) отслеживаются в Git на ветке `dev` для работы с любого устройства.
 
 ---
@@ -44,7 +44,8 @@
 - [x] **Этап 6 (`dbea697`) — `APScheduler` в `worker` и зачистка:** перенос планировщика в `app/tasks/pipeline.py`, очистка `refresh_tokens`, `Dockerfile.mock`, удаление `test_all.py` и `DEMO_MODE`, `ruff=0` по всему репо.
 - [x] **Этап 7 (`22a3334`) — Пайплайн, улики и ночной режим:** пининг кадров-улик (`is_saved_for_report=True`), проверка magic bytes, fail-closed `ModelPipeline`, ночной `RED WORK_OFF_SCHEDULE` (с сохранением дневных `YELLOW` и защитой статических кранов/насосов), гибкий `min_idle_duration_sec` (`30с`), миграция `d36a794611aa`.
 - [x] **Этап 8 (`403a068`) — Бизнес-логика, транзакции, RBAC и валидация:** `FOR UPDATE` + partial unique `uq_active_special_window_per_project`, атомарный `cascade_shift` + синхронизация `phantom_*`, единый `has_project_access` (отзыв прав у разжалованных + `LAST_ADMIN_PROTECTED`), починка `bulk_sync` и перехода ОКС в `COMPLETED`, `Set-Cookie: Max-Age=0` при 401 на `/auth/refresh` + динамический `COOKIE_NAME`, фикс KPI `department-overview` и `days_current`, границы валидации, миграция `237dd5b86c97`.
-- [x] **Этап 9 — Надёжность БД, камер и блокировок:** защита от `ForeignKeyViolationError` по висячим `frame_id` (`_sanitize_violation_frames` в `sync_violations`, `check_and_escalate_alerts`, фильтр в `resolve_alert`), защита первичных и вторичных кадров-улик `OPEN`-алертов в `delete_expired_report_frames`, `passive_deletes=True` на `Camera` + блокировка `Project → Camera` и удаление JPEG с диска в `delete_camera`, fast-path без `FOR UPDATE`-лока в `sync_stage_statuses` + `ORDER BY Project.id ASC`, запрет автостарта `PLANNED` поверх `DELAYED`/`IN_PROGRESS`, фильтр `Project.status == "ACTIVE"` при эскалации и автозакрытие `YELLOW` при переходе ОКС в `COMPLETED`.
+- [x] **Этап 9 (`7bf73cf`) — Надёжность БД, камер и блокировок:** защита от `ForeignKeyViolationError` по висячим `frame_id` (`_sanitize_violation_frames` в `sync_violations`, `check_and_escalate_alerts`, фильтр в `resolve_alert`), защита первичных и вторичных кадров-улик `OPEN`-алертов в `delete_expired_report_frames`, `passive_deletes=True` на `Camera` + блокировка `Project → Camera` и удаление JPEG с диска в `delete_camera`, fast-path без `FOR UPDATE`-лока в `sync_stage_statuses` + `ORDER BY Project.id ASC`, запрет автостарта `PLANNED` поверх `DELAYED`/`IN_PROGRESS`, фильтр `Project.status == "ACTIVE"` при эскалации и автозакрытие `YELLOW` при переходе ОКС в `COMPLETED`.
+- [x] **Этап 10 — Логика ML-пайплайна и соответствие ТЗ:** спавн треков на промежуточных кадрах `1..N-2` (`origin_step` + `idle_origin_step_by_class` для точного расчёта длительности простоя), защита статической техники от ложного `moving_by_class` на последнем кадре, фильтр `Camera.is_active == True` + честный по-камерный `ROW_NUMBER()` + отсечение 1-кадровых камер до расчёта `latest_frame_ts`/дедупликации, `IdleDurationTracker` от `frames[-1].captured_at` + `retain_projects()`, `RED_SEVERITY_BONUS = 1000`, «вечно жёлтые» (`escalation_hours=None`) для `EQUIPMENT_SURPLUS` и простоя только `allowed_equipment`, подавление эскалации и очистка фоновых `recorded_during_special_status`-алертов при закрытии/истечении/сдвиге спецстатуса, верхнеуровневый `is_critical_path` для UI-бейджа, `min/max` в `utils.py`, MIME-детекция в `imaging.py`, summary в `schedules.py` и `COOKIE_SECURE` для локального `docker-compose.yml`.
 
 ---
 
@@ -61,13 +62,12 @@
   - Запрет автостарта следующего `PLANNED`-этапа поверх `DELAYED`/`IN_PROGRESS` в `sync_stage_statuses`.
   - Фильтр `Project.status == "ACTIVE"` в `get_alerts_ready_to_escalate` / `check_and_escalate_alerts` + автозакрытие `YELLOW`-алерта при переходе проекта в `COMPLETED`.
 
-- [ ] **Этап 10 — Логика ML-пайплайна и соответствие ТЗ («чтобы алерты вели себя честно»):**
-  - *Зачем:* устранить противоречия между текущим пайплайном и `логика.txt`, убрать ложные красные алерты на демо.
-  - В `analyze_camera_motion`: инициализация треков на промежуточных кадрах `1..N-2` + не засчитывать неподвижные `STATIC_EQUIPMENT_CLASSES`, замеченные только на последнем кадре, в `moving_by_class`.
-  - Фильтрация `Camera.is_active == True` в `analytics.py`, исключение одиночного закреплённого кадра упавшей камеры из `deduplicate_equipment_across_cameras` (нет «призрачной техники»), расчёт длительности в `IdleDurationTracker` по `frames[-1].captured_at` (а не `now` после смерти камеры) + очистка ключей завершённых проектов.
-  - Фикс приоритетов в `alert_rules.py` (`+1000` за `RED`, чтобы `RED` всегда выигрывал у `YELLOW` в `trigger_type`/`trigger_frame_id`).
-  - «Вечно жёлтые» по ТЗ (`escalation_hours = None` для `EQUIPMENT_SURPLUS` и простоя только `allowed_equipment`); короткий фикс `PURPLE`/`ORANGE` (не эскалировать фоновые `recorded_during_special_status`-алерты в `RED` во время спецстатуса и не отбрасывать проект в `RED` при закрытии/`cascade_shift(BASE)`).
-  - Бейдж `is_critical_path` на верхнем уровне violation для `AlertDecisionModal.tsx`; мелкие штрихи (`time_elapsed` по `min/max` в `utils.py`, MIME для PNG/WEBP/BMP в `imaging.py`, summary в `schedules.py:106`, `COOKIE_SECURE=false` для локального HTTP-демо в `docker-compose.yml`/`.env.example`).
+- [x] **Этап 10 — Логика ML-пайплайна и соответствие ТЗ («чтобы алерты вели себя честно»):**
+  - В `analyze_camera_motion`: инициализация треков на промежуточных кадрах `1..N-2` (`origin_step` + `idle_origin_step_by_class`) + не засчитывать неподвижные `STATIC_EQUIPMENT_CLASSES`, замеченные только на последнем кадре, в `moving_by_class`.
+  - Фильтрация `Camera.is_active == True` и по-камерный `ROW_NUMBER()` в `analytics.py`, исключение 1-кадровых упавших камер до `latest_frame_ts` и `deduplicate_equipment_across_cameras` (нет «призрачной техники»), расчёт длительности в `IdleDurationTracker` по `frames[-1].captured_at` + `retain_projects()` для очистки ключей завершённых проектов.
+  - Фикс приоритетов в `alert_rules.py` (`RED_SEVERITY_BONUS = 1000`, чтобы `RED` всегда выигрывал у `YELLOW` в `trigger_type`/`trigger_frame_id`).
+  - «Вечно жёлтые» по ТЗ (`escalation_hours = None` для `EQUIPMENT_SURPLUS` и простоя только `allowed_equipment`); фикс `PURPLE`/`ORANGE` (подавление эскалации во время спецстатуса и закрытие фоновых `recorded_during_special_status`-алертов при `close_special_status` / `check_and_expire_special_statuses` / `cascade_shift(..., close_special_status=True)`).
+  - Бейдж `is_critical_path` на верхнем уровне violation для `AlertDecisionModal.tsx`; мелкие штрихи (`min/max` для `time_elapsed` в `utils.py`, MIME для PNG/WEBP/BMP/GIF в `imaging.py`, summary в `schedules.py:106`, `COOKIE_SECURE=${COOKIE_SECURE:-false}` в `docker-compose.yml` и комментарий в `.env.example`).
 
 ### Блок Б. Качество кода и чистота архитектуры
 
@@ -95,4 +95,4 @@
 ---
 
 ## 6. Следующий шаг
-Переходим к **Этапу 10 — Логика ML-пайплайна и соответствие ТЗ** (с регрессионными тестами и независимым `code-reviewer`).
+По команде пользователя стартуем **Этап 11 — Чистота границ слоёв `core` / `api` / `tasks`** (Блок Б: качество кода и архитектура).

@@ -482,9 +482,12 @@ def test_yellow_to_red_timeout_hours_overrides_all_yellow_violations():
         "EQUIPMENT_MISMATCH",
         "EQUIPMENT_SURPLUS",
     }
-    for v in by_type.values():
-        assert v.severity == "YELLOW"
-        assert v.escalation_hours == 9
+    for vtype in ("EQUIPMENT_DEFICIT", "EQUIPMENT_IDLE", "EQUIPMENT_MISMATCH"):
+        assert by_type[vtype].severity == "YELLOW"
+        assert by_type[vtype].escalation_hours == 9
+    # Per ТЗ, EQUIPMENT_SURPLUS is "forever yellow" (never escalates to RED)
+    assert by_type["EQUIPMENT_SURPLUS"].severity == "YELLOW"
+    assert by_type["EQUIPMENT_SURPLUS"].escalation_hours is None
 
 
 def test_planned_stage_never_fires_deficit_and_fires_work_off_schedule_only_when_active():

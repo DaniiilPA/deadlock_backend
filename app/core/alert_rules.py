@@ -10,9 +10,12 @@ TRIGGER_PRIORITY: dict[str, int] = {
 }
 
 
+RED_SEVERITY_BONUS: int = 1000
+
+
 def violation_priority(v: dict) -> int:
     base = TRIGGER_PRIORITY.get(v.get("type", ""), 0)
-    return base + (10 if v.get("severity") == "RED" else 0)
+    return base + (RED_SEVERITY_BONUS if v.get("severity") == "RED" else 0)
 
 
 def reconcile_violations(
@@ -40,7 +43,9 @@ def reconcile_violations(
         # Preserve original evidence frame so 6s ticks don't overwrite it or pin 14k frames/day
         if prev.get("frame_id") is not None:
             merged["frame_id"] = prev["frame_id"]
-        if prev.get("escalate_at") is not None:
+        if nv.get("escalate_at") is None:
+            merged["escalate_at"] = None
+        elif prev.get("escalate_at") is not None:
             merged["escalate_at"] = prev["escalate_at"]
         if prev.get("severity") == "RED":
             merged["severity"] = "RED"

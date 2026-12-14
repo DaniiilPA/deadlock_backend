@@ -72,6 +72,7 @@ class AlertRepository:
             .join(Project, Project.id == Alert.project_id)
             .where(
                 Project.status == "ACTIVE",
+                Project.current_special_status == "NONE",
                 Alert.status == "OPEN",
                 Alert.escalate_at.is_not(None),
                 Alert.escalate_at <= now,
@@ -81,7 +82,11 @@ class AlertRepository:
         return (await self._session.scalars(query)).all()
 
     async def get_open_alerts_by_project(
-        self, project_id: uuid.UUID, exclude_alert_id: uuid.UUID | None = None
+        self,
+        project_id: uuid.UUID,
+        exclude_alert_id: uuid.UUID | None = None,
+        *,
+        for_update: bool = False,
     ) -> Sequence[Alert]:
         query = select(Alert).where(
             Alert.project_id == project_id,
@@ -89,6 +94,8 @@ class AlertRepository:
         )
         if exclude_alert_id:
             query = query.where(Alert.id != exclude_alert_id)
+        if for_update:
+            query = query.with_for_update().execution_options(populate_existing=True)
         return (await self._session.scalars(query)).all()
 
     async def get_project_by_id(

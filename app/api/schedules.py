@@ -103,7 +103,7 @@ async def start_stage_manually(
 @router.post(
     "/{project_id}/schedules/{schedule_id}/complete-early",
     response_model=ScheduleResponse,
-    summary="Досрочное завершение этапа (Прораб объекта / Админ)",
+    summary="Досрочное завершение этапа (Инженер объекта / Админ)",
 )
 async def complete_stage_early(
     project_id: uuid.UUID,

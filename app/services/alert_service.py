@@ -75,17 +75,21 @@ class AlertService:
         if data.severity == "YELLOW" and data.escalation_hours is not None:
             escalate_at = (now + timedelta(hours=data.escalation_hours)).isoformat()
 
-        return {
+        details = data.details or {}
+        violation = {
             "type": data.trigger_type,
             "severity": data.severity,
-            "message": (data.details or {}).get("message", ""),
+            "message": details.get("message", ""),
             "schedule_id": str(data.schedule_id) if data.schedule_id else None,
             "frame_id": str(data.trigger_frame_id) if data.trigger_frame_id else None,
             "created_at": now.isoformat(),
             "escalate_at": escalate_at,
             "yellow_escalated_at": None,
-            "details": data.details or {},
+            "details": details,
         }
+        if "is_critical_path" in details:
+            violation["is_critical_path"] = bool(details["is_critical_path"])
+        return violation
 
     def _collect_violation_frame_ids(
         self,
@@ -175,6 +179,26 @@ class AlertService:
                 message="Недостаточно прав. Вы не назначены инженером на данный объект строительства",
                 status_code=403,
             )
+
+    async def _resolve_special_status_alerts(
+        self, project_id: uuid.UUID, now: datetime
+    ) -> None:
+        """Close background alerts recorded while PURPLE/ORANGE special status was active
+        so closing/expiring the special status does not immediately snap the project back to RED."""
+        open_alerts = await self._repo.get_open_alerts_by_project(
+            project_id, for_update=True
+        )
+        changed = False
+        for open_alert in open_alerts:
+            if (open_alert.details or {}).get("recorded_during_special_status") in (
+                "PURPLE",
+                "ORANGE",
+            ):
+                open_alert.status = "RESOLVED"
+                open_alert.resolved_at = now
+                changed = True
+        if changed:
+            await self._session.flush()
 
     async def _recalculate_project_alert_level(
         self, project: Project, exclude_alert_id: uuid.UUID | None = None
@@ -319,8 +343,11 @@ class AlertService:
                 if (
                     not project
                     or project.status != "ACTIVE"
+                    or project.current_special_status in ("PURPLE", "ORANGE")
                     or not alert
                     or alert.status != "OPEN"
+                    or (alert.details or {}).get("recorded_during_special_status")
+                    in ("PURPLE", "ORANGE")
                 ):
                     await self._session.rollback()
                     continue
@@ -550,6 +577,7 @@ class AlertService:
 
         if project:
             project.current_special_status = "NONE"
+            await self._resolve_special_status_alerts(project.id, now)
             await self._recalculate_project_alert_level(project)
 
         audit = AuditTrail(
@@ -720,6 +748,7 @@ class AlertService:
 
                 if project and project.current_special_status == window.type:
                     project.current_special_status = "NONE"
+                    await self._resolve_special_status_alerts(project.id, now)
                     await self._recalculate_project_alert_level(project)
 
                 audit = AuditTrail(

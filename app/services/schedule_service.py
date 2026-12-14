@@ -601,17 +601,27 @@ class ScheduleService:
 
         if close_special_status:
             project.current_special_status = "NONE"
-            open_alerts = await self._repo.get_open_alert_summaries(project_id)
-            severities = [sev for sev, _ in open_alerts]
-            if "RED" in severities:
+            open_alerts = await self._repo.get_open_alerts_by_project(
+                project_id, for_update=True
+            )
+            for open_alert in open_alerts:
+                if (open_alert.details or {}).get("recorded_during_special_status") in (
+                    "PURPLE",
+                    "ORANGE",
+                ):
+                    open_alert.status = "RESOLVED"
+                    open_alert.resolved_at = now
+
+            remaining_alerts = [a for a in open_alerts if a.status == "OPEN"]
+            if any(a.severity == "RED" for a in remaining_alerts):
                 project.current_alert_level = "RED"
-            elif "YELLOW" in severities:
+            elif any(a.severity == "YELLOW" for a in remaining_alerts):
                 project.current_alert_level = "YELLOW"
                 if project.yellow_alert_started_at is None:
                     yellow_times = [
-                        ensure_utc(ts)
-                        for sev, ts in open_alerts
-                        if sev == "YELLOW" and ts is not None
+                        ensure_utc(a.triggered_at)
+                        for a in remaining_alerts
+                        if a.severity == "YELLOW" and a.triggered_at is not None
                     ]
                     project.yellow_alert_started_at = (
                         min(yellow_times) if yellow_times else now

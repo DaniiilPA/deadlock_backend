@@ -1,4 +1,5 @@
 from app.core.alert_rules import (
+    RED_SEVERITY_BONUS,
     TRIGGER_PRIORITY,
     aggregate_summary,
     reconcile_violations,
@@ -8,14 +9,24 @@ from app.core.alert_rules import (
 
 def test_violation_priority_ordering_and_red_boost():
     assert violation_priority({"type": "WORK_OFF_SCHEDULE", "severity": "YELLOW"}) == 100
-    assert violation_priority({"type": "WORK_OFF_SCHEDULE", "severity": "RED"}) == 110
-    assert violation_priority({"type": "EQUIPMENT_DEFICIT", "severity": "RED"}) == 90
+    assert (
+        violation_priority({"type": "WORK_OFF_SCHEDULE", "severity": "RED"})
+        == 100 + RED_SEVERITY_BONUS
+    )
+    assert (
+        violation_priority({"type": "EQUIPMENT_DEFICIT", "severity": "RED"})
+        == 80 + RED_SEVERITY_BONUS
+    )
     assert violation_priority({"type": "EQUIPMENT_IDLE", "severity": "YELLOW"}) == 60
     assert violation_priority({"type": "EQUIPMENT_MISMATCH", "severity": "YELLOW"}) == 40
     assert violation_priority({"type": "EQUIPMENT_SURPLUS", "severity": "YELLOW"}) == 20
     assert violation_priority({"type": "UNKNOWN_TYPE", "severity": "YELLOW"}) == 0
     assert violation_priority({}) == 0
     assert TRIGGER_PRIORITY["WORK_OFF_SCHEDULE"] > TRIGGER_PRIORITY["EQUIPMENT_DEFICIT"]
+    # Any RED violation must outrank any YELLOW violation regardless of base trigger type
+    assert violation_priority({"type": "EQUIPMENT_IDLE", "severity": "RED"}) > violation_priority(
+        {"type": "EQUIPMENT_DEFICIT", "severity": "YELLOW"}
+    )
 
 
 def test_reconcile_violations_preserves_timestamps_and_sticky_red():
