@@ -193,7 +193,7 @@ async def test_register_rejects_whitespace_names_and_overlong_bcrypt_password(cl
 async def test_register_handles_concurrent_integrity_error_as_409(
     db_session, make_user, monkeypatch: pytest.MonkeyPatch
 ):
-    from app.core.security import EmailAlreadyExistsException
+    from app.core.exceptions import EmailAlreadyExistsException
     from app.schemas import UserRegisterRequest
     from app.services.auth_service import AuthService
 

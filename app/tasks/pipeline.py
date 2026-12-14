@@ -6,7 +6,6 @@ from app.tasks.analytics import run_analytics_task
 from app.tasks.scheduler import start_scheduler, stop_scheduler
 from app.tasks.vision import run_vision_task
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] [PIPELINE] %(message)s")
 logger = logging.getLogger("pipeline")
 
 
@@ -24,4 +23,8 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] [%(name)s] %(message)s",
+    )
     asyncio.run(main())

@@ -9,9 +9,9 @@
 ## 1. Текущий статус
 
 - **Активная зона разработки:** `BackendHack/` (только бэкенд; `fruit-react/` — только read-only сверка 34 живых контрактов `src/api/rtkApi.ts`).
-- **Активная Git-ветка (`BackendHack`):** `dev` (Этапы 9 и 10 завершены; `main` на `b15fc10` не тронут до финального одобрения мёрджа).
-- **Состояние проверок:** `pytest` — **178/178 passed** (`app_db_test` + `SAVEPOINT`), `ruff check app tests` — **0 ошибок**, `compileall=0`, Alembic head — `237dd5b86c97` (все миграции проверены `upgrade → downgrade → upgrade`).
-- **Текущая фаза:** **Этапы 0–10 завершены (`APPROVE` от `code-reviewer`)**, Блок А («Логика и отсутствие багов») закрыт полностью. В работе осталось **2 этапа Блока Б (Этапы 11–12)**: чистота границ слоёв и декомпозиция сервисов/репозиториев/схем.
+- **Активная Git-ветка (`BackendHack`):** `dev` (Этап 11 завершён; `main` на `b15fc10` не тронут до финального одобрения мёрджа).
+- **Состояние проверок:** `pytest` — **187/187 passed** (`app_db_test` + `SAVEPOINT`), `ruff check app tests seed_db.py` — **0 ошибок**, `compileall=0`, Alembic head — `237dd5b86c97` (все миграции проверены `upgrade → downgrade → upgrade`).
+- **Текущая фаза:** **Этапы 0–11 завершены (`APPROVE` от `code-reviewer`)**. В работе остался последний этап — **Этап 12** (декомпозиция сервисов, репозиториев и схем).
 - **Агентская инфраструктура:** `AGENTS.md`, `PROGRESS.md` и `.agents/` (`rules/` + `skills/`) отслеживаются в Git на ветке `dev` для работы с любого устройства.
 
 ---
@@ -45,7 +45,8 @@
 - [x] **Этап 7 (`22a3334`) — Пайплайн, улики и ночной режим:** пининг кадров-улик (`is_saved_for_report=True`), проверка magic bytes, fail-closed `ModelPipeline`, ночной `RED WORK_OFF_SCHEDULE` (с сохранением дневных `YELLOW` и защитой статических кранов/насосов), гибкий `min_idle_duration_sec` (`30с`), миграция `d36a794611aa`.
 - [x] **Этап 8 (`403a068`) — Бизнес-логика, транзакции, RBAC и валидация:** `FOR UPDATE` + partial unique `uq_active_special_window_per_project`, атомарный `cascade_shift` + синхронизация `phantom_*`, единый `has_project_access` (отзыв прав у разжалованных + `LAST_ADMIN_PROTECTED`), починка `bulk_sync` и перехода ОКС в `COMPLETED`, `Set-Cookie: Max-Age=0` при 401 на `/auth/refresh` + динамический `COOKIE_NAME`, фикс KPI `department-overview` и `days_current`, границы валидации, миграция `237dd5b86c97`.
 - [x] **Этап 9 (`7bf73cf`) — Надёжность БД, камер и блокировок:** защита от `ForeignKeyViolationError` по висячим `frame_id` (`_sanitize_violation_frames` в `sync_violations`, `check_and_escalate_alerts`, фильтр в `resolve_alert`), защита первичных и вторичных кадров-улик `OPEN`-алертов в `delete_expired_report_frames`, `passive_deletes=True` на `Camera` + блокировка `Project → Camera` и удаление JPEG с диска в `delete_camera`, fast-path без `FOR UPDATE`-лока в `sync_stage_statuses` + `ORDER BY Project.id ASC`, запрет автостарта `PLANNED` поверх `DELAYED`/`IN_PROGRESS`, фильтр `Project.status == "ACTIVE"` при эскалации и автозакрытие `YELLOW` при переходе ОКС в `COMPLETED`.
-- [x] **Этап 10 — Логика ML-пайплайна и соответствие ТЗ:** спавн треков на промежуточных кадрах `1..N-2` (`origin_step` + `idle_origin_step_by_class` для точного расчёта длительности простоя), защита статической техники от ложного `moving_by_class` на последнем кадре, фильтр `Camera.is_active == True` + честный по-камерный `ROW_NUMBER()` + отсечение 1-кадровых камер до расчёта `latest_frame_ts`/дедупликации, `IdleDurationTracker` от `frames[-1].captured_at` + `retain_projects()`, `RED_SEVERITY_BONUS = 1000`, «вечно жёлтые» (`escalation_hours=None`) для `EQUIPMENT_SURPLUS` и простоя только `allowed_equipment`, подавление эскалации и очистка фоновых `recorded_during_special_status`-алертов при закрытии/истечении/сдвиге спецстатуса, верхнеуровневый `is_critical_path` для UI-бейджа, `min/max` в `utils.py`, MIME-детекция в `imaging.py`, summary в `schedules.py` и `COOKIE_SECURE` для локального `docker-compose.yml`.
+- [x] **Этап 10 (`efee9df`) — Логика ML-пайплайна и соответствие ТЗ:** спавн треков на промежуточных кадрах `1..N-2` (`origin_step` + `idle_origin_step_by_class` для точного расчёта длительности простоя), защита статической техники от ложного `moving_by_class` на последнем кадре, фильтр `Camera.is_active == True` + честный по-камерный `ROW_NUMBER()` + отсечение 1-кадровых камер до расчёта `latest_frame_ts`/дедупликации, `IdleDurationTracker` от `frames[-1].captured_at` + `retain_projects()`, `RED_SEVERITY_BONUS = 1000`, «вечно жёлтые» (`escalation_hours=None`) для `EQUIPMENT_SURPLUS` и простоя только `allowed_equipment`, подавление эскалации и очистка фоновых `recorded_during_special_status`-алертов при закрытии/истечении/сдвиге спецстатуса, верхнеуровневый `is_critical_path` для UI-бейджа, `min/max` в `utils.py`, MIME-детекция в `imaging.py`, summary в `schedules.py` и `COOKIE_SECURE` для локального `docker-compose.yml`.
+- [x] **Этап 11 — Чистота границ слоёв `core` / `api` / `tasks`:** перенос `AppException` и auth-исключений в `app/core/exceptions.py` + `ForbiddenException(403)`, перенос cookie-хелперов в `app/api/cookies.py` (0 импортов `fastapi` в `app/core/`), разбиение `vision_analytics.py` на `app/core/vision_tracking.py` + `app/core/site_compliance.py` (`ViolationCandidate`, `ComplianceConfig`, без обратного импорта `app.schemas`), вынос 4 SQL-запросов из `vision.py`/`analytics.py` в `MonitoringRepository`/`ProjectRepository`, `commit: bool = True` в `AlertService.sync_violations` + единый явный `commit()` в `analytics.py`, убран `logging.basicConfig()` с уровня импорта (`[%(name)s]` в entrypoint'ах и `lifespan`), переход на `logger.exception` и автоматический AST-тест чистоты слоёв (`tests/unit/test_architecture_layers.py`).
 
 ---
 
@@ -71,12 +72,11 @@
 
 ### Блок Б. Качество кода и чистота архитектуры
 
-- [ ] **Этап 11 — Чистота границ слоёв `core` / `api` / `tasks` («строго в одну сторону»):**
-  - *Зачем:* убрать все утечки слоёв из архитектурного аудита, чтобы структура проекта была образцовой.
+- [x] **Этап 11 — Чистота границ слоёв `core` / `api` / `tasks` («строго в одну сторону»):**
   - Перенос `AppException` и auth-исключений из `app/core/security.py` в `app/core/exceptions.py` + новый `ForbiddenException` (`403, FORBIDDEN`); перенос `set_refresh_cookie`/`delete_refresh_cookie` в `app/api/cookies.py` (0 импортов `fastapi` в `app/core/`).
-  - Убрать обратный импорт `app.schemas.alerts` из `vision_analytics.py` (через `@dataclass ViolationCandidate`), разбить 788-строчный файл на `app/core/vision_tracking.py` и `app/core/site_compliance.py` (с `@dataclass ComplianceConfig` вместо 23 аргументов).
-  - Вынести оставшиеся 4 прямых SQL `select()` из `app/tasks/vision.py` и `analytics.py` в `MonitoringRepository`/`ProjectRepository`; добавить `commit: bool = True` в `AlertService.sync_violations` и делать явный единый `commit()` в `analytics.py`.
-  - Убрать `logging.basicConfig()` с уровня импорта модулей (чинит тег `[ANALYTICS]` на всех логах воркера) + `logger.exception` вместо `logger.error("...: %s", e)`.
+  - Убран обратный импорт `app.schemas.alerts` (через `@dataclass ViolationCandidate`), файл `vision_analytics.py` разбит на `app/core/vision_tracking.py` и `app/core/site_compliance.py` (с `@dataclass ComplianceConfig`).
+  - Вынесены 4 прямых SQL `select()` из `app/tasks/vision.py` и `analytics.py` в `MonitoringRepository`/`ProjectRepository`; добавлен `commit: bool = True` в `AlertService.sync_violations` и явный единый `commit()` в `analytics.py`.
+  - Убран `logging.basicConfig()` с уровня импорта модулей (настройка только в `__main__` и `lifespan` с форматом `[%(name)s]`) + `logger.exception` вместо `logger.error("...: %s", e)` + автоматические AST-тесты `tests/unit/test_architecture_layers.py`.
 
 - [ ] **Этап 12 — Декомпозиция сервисов, репозиториев и схем («без дублей и God-файлов»):**
   - *Зачем:* убрать копипасту и 600-строчные монолиты — каждый модуль маленький, читаемый и с одной ответственностью.
@@ -95,4 +95,4 @@
 ---
 
 ## 6. Следующий шаг
-По команде пользователя стартуем **Этап 11 — Чистота границ слоёв `core` / `api` / `tasks`** (Блок Б: качество кода и архитектура).
+По команде пользователя стартуем финальный **Этап 12 — Декомпозиция сервисов, репозиториев и схем** (Блок Б, часть 2).

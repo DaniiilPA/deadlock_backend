@@ -3,29 +3,26 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 import logging
 import uuid
-from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
-from app.core.utils import ensure_utc
-from app.core.vision_analytics import (
-    FrameSnapshot,
+from app.core.site_compliance import (
+    ComplianceConfig,
     ProjectWindowAnalysis,
     analyze_project_window,
     is_night_work_hours,
 )
-from app.db.models import (
-    CameraFrameAnalysis,
-    Project,
-)
+from app.core.utils import ensure_utc
+from app.core.vision_tracking import FrameSnapshot
+from app.db.models import Project
 from app.db.session import AsyncSessionLocal
+from app.repositories.monitoring_repo import MonitoringRepository
+from app.repositories.project_repo import ProjectRepository
 from app.schemas.monitoring import WorkerRuntimeConfig
 from app.services.alert_service import AlertService
 from app.services.dictionary_service import DictionaryService
 from app.services.monitoring_service import MonitoringService
 from app.services.schedule_service import ScheduleService
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] [ANALYTICS] %(message)s")
 logger = logging.getLogger("analytics")
 
 
@@ -111,15 +108,17 @@ async def process_project_analytics(
     alert_service: AlertService | None = None,
     schedule_service: ScheduleService | None = None,
     monitoring_service: MonitoringService | None = None,
+    monitoring_repo: MonitoringRepository | None = None,
     dictionary_service: DictionaryService | None = None,
     idle_tracker: IdleDurationTracker | None = None,
 ) -> ProjectWindowAnalysis | None:
     """Analyze the latest frame window for one ACTIVE project, persist project-level
     interval analytics (`camera_id=None`), and sync alert violations."""
     now = ensure_utc(now) or datetime.now(timezone.utc)
-    alerts = alert_service or AlertService(session)
+    mon_repo = monitoring_repo or MonitoringRepository(session)
+    alerts = alert_service or AlertService(session, monitoring_repo=mon_repo)
     schedules_svc = schedule_service or ScheduleService(session)
-    monitoring = monitoring_service or MonitoringService(session)
+    monitoring = monitoring_service or MonitoringService(session, monitoring_repo=mon_repo)
     dict_svc = dictionary_service or DictionaryService(session)
     tracker = idle_tracker if idle_tracker is not None else _default_idle_tracker
 
@@ -146,37 +145,12 @@ async def process_project_analytics(
     effective_settings = await dict_svc.get_effective_settings(project.id)
     lookback_cutoff = now - timedelta(minutes=effective_settings.idle_threshold_minutes)
 
-    ranked_subq = (
-        select(
-            CameraFrameAnalysis.id.label("frame_id"),
-            func.row_number()
-            .over(
-                partition_by=CameraFrameAnalysis.camera_id,
-                order_by=(
-                    desc(CameraFrameAnalysis.captured_at),
-                    desc(CameraFrameAnalysis.id),
-                ),
-            )
-            .label("rn"),
-        )
-        .where(
-            CameraFrameAnalysis.project_id == project.id,
-            CameraFrameAnalysis.camera_id.in_(active_cam_ids),
-            CameraFrameAnalysis.processed_at.is_not(None),
-            CameraFrameAnalysis.captured_at >= lookback_cutoff,
-        )
-        .subquery()
+    frames = await mon_repo.get_recent_window_frames(
+        project.id,
+        active_cam_ids,
+        since=lookback_cutoff,
+        per_camera_limit=cfg.window_frames_count,
     )
-    frames_stmt = (
-        select(CameraFrameAnalysis)
-        .join(ranked_subq, CameraFrameAnalysis.id == ranked_subq.c.frame_id)
-        .where(ranked_subq.c.rn <= cfg.window_frames_count)
-        .order_by(
-            CameraFrameAnalysis.captured_at.asc(),
-            CameraFrameAnalysis.id.asc(),
-        )
-    )
-    frames = list((await session.scalars(frames_stmt)).all())
     if len(frames) < 2:
         tracker.clear(project.id)
         return None
@@ -214,6 +188,16 @@ async def process_project_analytics(
         project.id, latest_frame_ts, max_gap_sec=max_gap_sec
     )
 
+    compliance_cfg = ComplianceConfig(
+        idle_pixel_threshold=cfg.idle_pixel_threshold,
+        reid_similarity_threshold=cfg.reid_similarity_threshold,
+        yellow_to_red_timeout_hours=effective_settings.yellow_to_red_timeout_hours,
+        min_idle_duration_sec=cfg.min_idle_duration_sec,
+        work_day_start_hour=effective_settings.work_day_start_hour,
+        work_day_end_hour=effective_settings.work_day_end_hour,
+        site_timezone=effective_settings.site_timezone,
+        enforce_work_hours=True,
+    )
     analysis = analyze_project_window(
         project_id=project.id,
         schedule_id=current_stage.id,
@@ -224,16 +208,9 @@ async def process_project_analytics(
         allowed_equipment=current_stage.allowed_equipment or [],
         frames=snapshots,
         now=now,
-        idle_pixel_threshold=cfg.idle_pixel_threshold,
-        reid_similarity_threshold=cfg.reid_similarity_threshold,
         ml_class_to_code=ml_class_to_code,
-        yellow_to_red_timeout_hours=effective_settings.yellow_to_red_timeout_hours,
-        min_idle_duration_sec=cfg.min_idle_duration_sec,
         idle_duration_by_class=idle_durations,
-        work_day_start_hour=effective_settings.work_day_start_hour,
-        work_day_end_hour=effective_settings.work_day_end_hour,
-        site_timezone=effective_settings.site_timezone,
-        enforce_work_hours=True,
+        config=compliance_cfg,
     )
 
     await monitoring.record_project_interval_analytics(
@@ -257,13 +234,15 @@ async def process_project_analytics(
         work_day_end_hour=effective_settings.work_day_end_hour,
     )
 
-    # sync_violations commits both the interval analytics record and alert mutations atomically;
-    # during night hours preserve existing daytime YELLOW alerts so multi-day escalation timers survive overnight
+    # During night hours preserve existing daytime YELLOW alerts so multi-day escalation timers survive overnight;
+    # commit both interval analytics and alert mutations atomically in one explicit commit here.
     await alerts.sync_violations(
         project.id,
         analysis.candidate_violations,
         preserve_existing_yellow=night_now,
+        commit=False,
     )
+    await session.commit()
 
     tracker.update(
         project.id,
@@ -283,31 +262,21 @@ async def run_analytics_once(
 ) -> int:
     """Process one analytics tick across all ACTIVE projects with per-project error isolation."""
     tick_now = ensure_utc(now) or datetime.now(timezone.utc)
-    alert_service = AlertService(session)
+    project_repo = ProjectRepository(session)
+    monitoring_repo = MonitoringRepository(session)
+    alert_service = AlertService(session, monitoring_repo=monitoring_repo)
     schedule_service = ScheduleService(session)
-    monitoring_service = MonitoringService(session)
+    monitoring_service = MonitoringService(session, monitoring_repo=monitoring_repo)
     dictionary_service = DictionaryService(session)
     ml_class_to_code = await monitoring_service.get_ml_class_to_code_map()
 
     # Load plain UUIDs up front so per-project rollback never expires an iterated ORM list
-    project_ids = list(
-        (
-            await session.scalars(
-                select(Project.id)
-                .where(Project.status == "ACTIVE")
-                .order_by(Project.id.asc())
-            )
-        ).all()
-    )
+    project_ids = await project_repo.get_active_project_ids()
 
     processed = 0
     for project_id in project_ids:
         try:
-            project = await session.scalar(
-                select(Project)
-                .where(Project.id == project_id, Project.status == "ACTIVE")
-                .options(selectinload(Project.cameras))
-            )
+            project = await project_repo.get_active_project_with_cameras(project_id)
             if project is None:
                 continue
 
@@ -320,14 +289,15 @@ async def run_analytics_once(
                 alert_service=alert_service,
                 schedule_service=schedule_service,
                 monitoring_service=monitoring_service,
+                monitoring_repo=monitoring_repo,
                 dictionary_service=dictionary_service,
                 idle_tracker=idle_tracker,
             )
             if result is not None:
                 processed += 1
-        except Exception as exc:
+        except Exception:
             await session.rollback()
-            logger.error("Ошибка аналитики проекта %s: %s", project_id, exc)
+            logger.exception("Ошибка аналитики проекта %s", project_id)
 
     tracker_to_prune = idle_tracker if idle_tracker is not None else _default_idle_tracker
     tracker_to_prune.retain_projects(set(project_ids))
@@ -345,11 +315,15 @@ async def run_analytics_task():
                 cfg = await MonitoringService(session).get_worker_config()
                 processed = await run_analytics_once(session, cfg)
                 logger.info("Матрица окна обсчитана (проектов: %d)", processed)
-        except Exception as e:
-            logger.error("Ошибка в analytics task: %s", e)
+        except Exception:
+            logger.exception("Ошибка в analytics task")
 
         await asyncio.sleep(cfg.analytics_interval_sec)
 
 
 if __name__ == "__main__":
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] [%(name)s] %(message)s",
+    )
     asyncio.run(run_analytics_task())

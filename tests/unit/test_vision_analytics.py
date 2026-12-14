@@ -1,13 +1,16 @@
 from datetime import datetime, timedelta, timezone
 import uuid
 
-from app.core.vision_analytics import (
+from app.core.site_compliance import (
+    ComplianceConfig,
+    analyze_project_window,
+    is_night_work_hours,
+)
+from app.core.vision_tracking import (
     FrameSnapshot,
     analyze_camera_motion,
-    analyze_project_window,
     cosine_similarity_safe,
     deduplicate_equipment_across_cameras,
-    is_night_work_hours,
     normalize_class_name,
 )
 
@@ -193,8 +196,8 @@ def test_analyze_project_window_maps_ml_classes_and_pairs_trucks_with_active_exc
         allowed_equipment=["truck"],
         frames=frames,
         now=now,
-        idle_pixel_threshold=15.0,
         ml_class_to_code={"digger": "excavator", "flatbed_truck": "truck"},
+        config=ComplianceConfig(idle_pixel_threshold=15.0),
     )
 
     assert result.compliance_status == "NORMAL"
@@ -246,7 +249,7 @@ def test_analyze_project_window_triggers_all_violation_types_accurately():
         allowed_equipment=[],
         frames=frames,
         now=now,
-        idle_pixel_threshold=15.0,
+        config=ComplianceConfig(idle_pixel_threshold=15.0),
     )
 
     by_type = {v.trigger_type: v for v in result.candidate_violations}
@@ -311,8 +314,10 @@ def test_analyze_project_window_reconciles_two_cameras_seeing_same_excavator():
         allowed_equipment=[],
         frames=frames,
         now=now,
-        idle_pixel_threshold=15.0,
-        reid_similarity_threshold=0.78,
+        config=ComplianceConfig(
+            idle_pixel_threshold=15.0,
+            reid_similarity_threshold=0.78,
+        ),
     )
 
     assert result.detected_unique_counts == {"excavator": 1}
@@ -473,7 +478,7 @@ def test_yellow_to_red_timeout_hours_overrides_all_yellow_violations():
         allowed_equipment=[],
         frames=frames,
         now=now,
-        yellow_to_red_timeout_hours=9,
+        config=ComplianceConfig(yellow_to_red_timeout_hours=9),
     )
     by_type = {v.trigger_type: v for v in analysis.candidate_violations}
     assert set(by_type.keys()) == {
@@ -556,9 +561,11 @@ def test_night_work_hours_fires_red_work_off_schedule_and_suppresses_deficit_and
         allowed_equipment=[],
         frames=quiet_frames,
         now=night_now,
-        work_day_start_hour=7,
-        work_day_end_hour=22,
-        site_timezone="Europe/Moscow",
+        config=ComplianceConfig(
+            work_day_start_hour=7,
+            work_day_end_hour=22,
+            site_timezone="Europe/Moscow",
+        ),
     )
     assert quiet_res.compliance_status == "NORMAL"
     assert quiet_res.candidate_violations == []
@@ -578,9 +585,11 @@ def test_night_work_hours_fires_red_work_off_schedule_and_suppresses_deficit_and
         allowed_equipment=[],
         frames=noisy_frames,
         now=night_now,
-        work_day_start_hour=7,
-        work_day_end_hour=22,
-        site_timezone="Europe/Moscow",
+        config=ComplianceConfig(
+            work_day_start_hour=7,
+            work_day_end_hour=22,
+            site_timezone="Europe/Moscow",
+        ),
     )
     assert noisy_res.compliance_status == "VIOLATION"
     assert [v.trigger_type for v in noisy_res.candidate_violations] == ["WORK_OFF_SCHEDULE"]
@@ -633,7 +642,7 @@ def test_min_idle_duration_sec_and_offending_camera_frame_attribution():
         allowed_equipment=[],
         frames=frames,
         now=now,
-        min_idle_duration_sec=30,
+        config=ComplianceConfig(min_idle_duration_sec=30),
     )
     short_by_type = {v.trigger_type: v for v in short_res.candidate_violations}
     assert "EQUIPMENT_IDLE" not in short_by_type
@@ -651,8 +660,8 @@ def test_min_idle_duration_sec_and_offending_camera_frame_attribution():
         allowed_equipment=[],
         frames=frames,
         now=now,
-        min_idle_duration_sec=30,
         idle_duration_by_class={"excavator": 35.0},
+        config=ComplianceConfig(min_idle_duration_sec=30),
     )
     long_by_type = {v.trigger_type: v for v in long_res.candidate_violations}
     assert "EQUIPMENT_IDLE" in long_by_type

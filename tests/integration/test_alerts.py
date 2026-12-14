@@ -302,3 +302,46 @@ async def test_alert_repo_for_update_refreshes_stale_identity_map(
     reloaded_alert = await repo.get_alert_by_id(alert.id, for_update=True)
     assert reloaded_project is not None and reloaded_project.current_alert_level == "GREEN"
     assert reloaded_alert is not None and reloaded_alert.status == "RESOLVED"
+
+
+@pytest.mark.integration
+async def test_sync_violations_commit_false_defers_commit_and_accepts_violation_candidate(
+    db_session, make_user
+):
+    from unittest.mock import patch
+    from app.core.site_compliance import ViolationCandidate
+
+    admin = await make_user(roles=["admin"])
+    engineer = await make_user(roles=["engineer"])
+    project = await _create_active_project(db_session, admin.id, engineer.id)
+    await db_session.commit()
+
+    service = AlertService(db_session)
+    candidate = ViolationCandidate(
+        project_id=project.id,
+        severity="YELLOW",
+        trigger_type="EQUIPMENT_IDLE",
+        escalation_hours=12,
+        details={"message": "Тест commit=False с ViolationCandidate"},
+    )
+    with patch.object(db_session, "commit", wraps=db_session.commit) as commit_spy:
+        alert = await service.sync_violations(
+            project.id, [candidate], commit=False
+        )
+        assert alert is not None
+        assert alert.id is not None
+        assert commit_spy.await_count == 0
+
+    # Rollback must undo uncommitted alert + project level mutation atomically
+    await db_session.rollback()
+    await db_session.refresh(project)
+    assert project.current_alert_level == "GREEN"
+
+    # Re-run and explicitly commit
+    alert2 = await service.sync_violations(project.id, [candidate], commit=False)
+    assert alert2 is not None
+    await db_session.commit()
+    await db_session.refresh(project)
+    assert project.current_alert_level == "YELLOW"
+    assert alert2.trigger_type == "EQUIPMENT_IDLE"
+

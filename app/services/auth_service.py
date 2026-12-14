@@ -5,12 +5,15 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.exceptions import DomainException, EntityNotFoundException
-from app.core.utils import ensure_utc
-from app.core.security import (
+from app.core.exceptions import (
+    DomainException,
     EmailAlreadyExistsException,
+    EntityNotFoundException,
     InvalidCredentialsException,
     UnauthorizedException,
+)
+from app.core.utils import ensure_utc
+from app.core.security import (
     create_access_token,
     generate_raw_refresh_token,
     hash_password_async,

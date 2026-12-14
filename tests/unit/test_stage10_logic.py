@@ -6,11 +6,8 @@ import uuid
 from app.core.alert_rules import aggregate_summary, reconcile_violations
 from app.core.imaging import image_file_to_base64
 from app.core.utils import calculate_project_progress
-from app.core.vision_analytics import (
-    FrameSnapshot,
-    analyze_camera_motion,
-    analyze_project_window,
-)
+from app.core.site_compliance import ComplianceConfig, analyze_project_window
+from app.core.vision_tracking import FrameSnapshot, analyze_camera_motion
 
 
 def _det(idx: int, cls: str, bbox: list[int], conf: float = 0.9) -> dict:
@@ -154,8 +151,10 @@ def test_forever_yellow_rules_for_surplus_and_auxiliary_only_idle():
         allowed_equipment=["bulldozer"],
         frames=frames_aux_idle,
         now=now,
-        yellow_to_red_timeout_hours=12,
-        min_idle_duration_sec=30,
+        config=ComplianceConfig(
+            yellow_to_red_timeout_hours=12,
+            min_idle_duration_sec=30,
+        ),
     )
     by_type = {v.trigger_type: v for v in res_aux.candidate_violations}
     assert set(by_type.keys()) == {"EQUIPMENT_IDLE", "EQUIPMENT_SURPLUS"}
@@ -189,8 +188,10 @@ def test_forever_yellow_rules_for_surplus_and_auxiliary_only_idle():
         allowed_equipment=["bulldozer"],
         frames=frames_req_idle,
         now=now,
-        yellow_to_red_timeout_hours=12,
-        min_idle_duration_sec=30,
+        config=ComplianceConfig(
+            yellow_to_red_timeout_hours=12,
+            min_idle_duration_sec=30,
+        ),
     )
     assert len(res_req.candidate_violations) == 1
     assert res_req.candidate_violations[0].trigger_type == "EQUIPMENT_IDLE"
@@ -288,7 +289,7 @@ def test_late_arriving_idle_track_measures_duration_from_origin_step_not_frame_z
         allowed_equipment=[],
         frames=snapshots,
         now=now,
-        min_idle_duration_sec=30,
+        config=ComplianceConfig(min_idle_duration_sec=30),
     )
     assert analysis.idle_by_class == {"excavator": 1}
     assert analysis.idle_window_start_by_class == {"excavator": frame_times[8]}

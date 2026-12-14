@@ -14,10 +14,6 @@ from app.db.models import (
 )
 from app.db.session import AsyncSessionLocal
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-)
 logger = logging.getLogger("seed")
 
 SEED_DIR = Path(__file__).resolve().parent
@@ -257,4 +253,8 @@ async def seed() -> None:
 
 
 if __name__ == "__main__":
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
     asyncio.run(seed())

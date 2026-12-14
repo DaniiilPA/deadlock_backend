@@ -22,16 +22,16 @@ async def check_escalations_job() -> None:
             expired_window_ids = await alert_service.check_and_expire_special_statuses()
             if expired_window_ids:
                 logger.info("Auto-expired %d special status window(s): %s", len(expired_window_ids), expired_window_ids)
-        except Exception as e:
-            logger.error("Error during alert escalation check: %s", e)
+        except Exception:
+            logger.exception("Error during alert escalation check")
 
 async def sync_stages_job() -> None:
     async with AsyncSessionLocal() as session:
         try:
             schedule_service = ScheduleService(session)
             await schedule_service.sync_all_active_projects_stages()
-        except Exception as e:
-            logger.error("Error syncing project stages: %s", e)
+        except Exception:
+            logger.exception("Error syncing project stages")
 
 async def cleanup_frames_job() -> None:
     async with AsyncSessionLocal() as session:
@@ -51,8 +51,8 @@ async def cleanup_frames_job() -> None:
                     stats["default_retention_days"],
                     stats["files_missing"],
                 )
-        except Exception as e:
-            logger.error("Ошибка cleanup_frames_job: %s", e)
+        except Exception:
+            logger.exception("Ошибка cleanup_frames_job")
 
 
 async def cleanup_refresh_tokens_job() -> None:
@@ -65,8 +65,8 @@ async def cleanup_refresh_tokens_job() -> None:
                     "Cleanup refresh_tokens: удалено %d устаревших/неактивных токенов",
                     deleted_count,
                 )
-        except Exception as e:
-            logger.error("Ошибка cleanup_refresh_tokens_job: %s", e)
+        except Exception:
+            logger.exception("Ошибка cleanup_refresh_tokens_job")
 
 
 def start_scheduler() -> None:

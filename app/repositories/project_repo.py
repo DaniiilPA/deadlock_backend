@@ -9,6 +9,7 @@ from sqlalchemy import (
     select,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.core.permissions import STAFF_PROJECT_ROLES
 from app.db.models import (
@@ -27,6 +28,24 @@ class ProjectRepository:
 
     async def get_by_id(self, project_id: uuid.UUID) -> Project | None:
         return await self._session.get(Project, project_id)
+
+    async def get_active_project_ids(self) -> list[uuid.UUID]:
+        stmt = (
+            select(Project.id)
+            .where(Project.status == "ACTIVE")
+            .order_by(Project.id.asc())
+        )
+        return list((await self._session.scalars(stmt)).all())
+
+    async def get_active_project_with_cameras(
+        self, project_id: uuid.UUID
+    ) -> Project | None:
+        stmt = (
+            select(Project)
+            .where(Project.id == project_id, Project.status == "ACTIVE")
+            .options(selectinload(Project.cameras))
+        )
+        return await self._session.scalar(stmt)
 
     async def get_project_type_by_id(self, type_id: uuid.UUID) -> ProjectType | None:
         return await self._session.get(ProjectType, type_id)

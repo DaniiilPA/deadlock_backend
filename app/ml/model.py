@@ -47,8 +47,8 @@ class ModelPipeline:
                     self.yolo_path,
                     self.device,
                 )
-            except Exception as e:
-                logger.error("Не удалось инициализировать YOLO из %s: %s", self.yolo_path, e)
+            except Exception:
+                logger.exception("Не удалось инициализировать YOLO из %s", self.yolo_path)
         elif self.allow_mock_ml:
             logger.warning(
                 "Файл '%s' не найден, включён демо-эмулятор детекций (ALLOW_MOCK_ML=true)",

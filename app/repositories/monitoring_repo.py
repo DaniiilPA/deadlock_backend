@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 from typing import Sequence
-from sqlalchemy import Integer, String, cast, delete, exists, func, or_, select, update
+from sqlalchemy import Integer, String, cast, delete, desc, exists, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -54,6 +54,61 @@ class MonitoringRepository:
             query = query.where(Camera.is_active.is_(True))
         query = query.order_by(Camera.created_at.asc())
         return (await self._session.scalars(query)).all()
+
+    async def get_active_camera_targets(
+        self,
+    ) -> list[tuple[uuid.UUID, uuid.UUID, str]]:
+        """Return (project_id, camera_id, stream_url) for every active camera of every ACTIVE project."""
+        stmt = (
+            select(Camera.project_id, Camera.id, Camera.stream_url)
+            .join(Project, Project.id == Camera.project_id)
+            .where(Project.status == "ACTIVE", Camera.is_active.is_(True))
+            .order_by(Camera.project_id.asc(), Camera.created_at.asc(), Camera.id.asc())
+        )
+        return [(row[0], row[1], row[2]) for row in (await self._session.execute(stmt)).all()]
+
+    async def get_recent_window_frames(
+        self,
+        project_id: uuid.UUID,
+        camera_ids: Sequence[uuid.UUID],
+        *,
+        since: datetime,
+        per_camera_limit: int,
+    ) -> list[CameraFrameAnalysis]:
+        """Return up to `per_camera_limit` latest processed frames per active camera since `since`."""
+        if not camera_ids or per_camera_limit <= 0:
+            return []
+        ranked_subq = (
+            select(
+                CameraFrameAnalysis.id.label("frame_id"),
+                func.row_number()
+                .over(
+                    partition_by=CameraFrameAnalysis.camera_id,
+                    order_by=(
+                        desc(CameraFrameAnalysis.captured_at),
+                        desc(CameraFrameAnalysis.id),
+                    ),
+                )
+                .label("rn"),
+            )
+            .where(
+                CameraFrameAnalysis.project_id == project_id,
+                CameraFrameAnalysis.camera_id.in_(list(camera_ids)),
+                CameraFrameAnalysis.processed_at.is_not(None),
+                CameraFrameAnalysis.captured_at >= since,
+            )
+            .subquery()
+        )
+        stmt = (
+            select(CameraFrameAnalysis)
+            .join(ranked_subq, CameraFrameAnalysis.id == ranked_subq.c.frame_id)
+            .where(ranked_subq.c.rn <= per_camera_limit)
+            .order_by(
+                CameraFrameAnalysis.captured_at.asc(),
+                CameraFrameAnalysis.id.asc(),
+            )
+        )
+        return list((await self._session.scalars(stmt)).all())
 
     async def get_frame_image_paths_by_camera_id(
         self, camera_id: uuid.UUID

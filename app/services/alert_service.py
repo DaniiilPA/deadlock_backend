@@ -1,5 +1,6 @@
 import logging
 import uuid
+from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
@@ -17,6 +18,7 @@ from app.core.exceptions import (
     ProjectNotFoundException,
 )
 from app.core.permissions import has_project_access
+from app.core.site_compliance import ViolationCandidate
 from app.core.utils import ensure_utc
 from app.db.models import (
     Alert,
@@ -70,7 +72,9 @@ class AlertService:
         except (ValueError, TypeError):
             return None
 
-    def _build_violation(self, data: AlertTriggerRequest, now: datetime) -> dict:
+    def _build_violation(
+        self, data: AlertTriggerRequest | ViolationCandidate, now: datetime
+    ) -> dict:
         escalate_at = None
         if data.severity == "YELLOW" and data.escalation_hours is not None:
             escalate_at = (now + timedelta(hours=data.escalation_hours)).isoformat()
@@ -226,9 +230,10 @@ class AlertService:
     async def sync_violations(
         self,
         project_id: uuid.UUID,
-        requests: list[AlertTriggerRequest],
+        requests: Sequence[AlertTriggerRequest | ViolationCandidate],
         *,
         preserve_existing_yellow: bool = False,
+        commit: bool = True,
     ) -> Alert | None:
         # Lock project row to serialize open-alert mutations and protect uq_open_alert_per_project
         project = await self._repo.get_project_by_id(project_id, for_update=True)
@@ -241,7 +246,8 @@ class AlertService:
 
         if not new_violations:
             if preserve_existing_yellow:
-                await self._session.commit()
+                if commit:
+                    await self._session.commit()
                 return current
             if current and current.severity == "YELLOW":
                 current.status = "RESOLVED"
@@ -258,7 +264,8 @@ class AlertService:
                     current.details = {**(current.details or {}), "violations": kept_red}
                     flag_modified(current, "details")
                     self._apply_summary_to_alert(current, summary)
-            await self._session.commit()
+            if commit:
+                await self._session.commit()
             return current
 
         if current is None:
@@ -295,7 +302,10 @@ class AlertService:
                     if not project.yellow_alert_started_at:
                         project.yellow_alert_started_at = now
 
-            await self._session.commit()
+            if commit:
+                await self._session.commit()
+            else:
+                await self._session.flush()
             return alert
 
         old_violations = [dict(v) for v in (current.details or {}).get("violations", [])]
@@ -326,7 +336,8 @@ class AlertService:
             await self._session.flush()
             await self._recalculate_project_alert_level(project)
 
-        await self._session.commit()
+        if commit:
+            await self._session.commit()
         return current
 
     async def check_and_escalate_alerts(self) -> list[uuid.UUID]:

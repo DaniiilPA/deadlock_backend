@@ -5,19 +5,16 @@ import os
 import threading
 import uuid
 import httpx
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
 from app.core.config import settings
 from app.core.url_safety import UnsafeStreamURLError, resolve_camera_stream_target
-from app.db.models import Project
 from app.db.session import AsyncSessionLocal
 from app.ml.model import ModelPipeline
+from app.repositories.monitoring_repo import MonitoringRepository
 from app.schemas.monitoring import WorkerRuntimeConfig
 from app.services.monitoring_service import MonitoringService
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] [VISION] %(message)s")
 logger = logging.getLogger("vision")
 
 MAX_FRAME_BYTES = 15 * 1024 * 1024
@@ -148,22 +145,11 @@ async def capture_active_projects_once(
     """Capture and process one frame for every active camera of every ACTIVE project,
     isolating per-camera errors and cleaning up orphan JPEGs on failure."""
     await asyncio.to_thread(os.makedirs, settings.STORAGE_DIR, exist_ok=True)
-    monitoring = MonitoringService(session)
+    monitoring_repo = MonitoringRepository(session)
+    monitoring = MonitoringService(session, monitoring_repo=monitoring_repo)
 
-    stmt = (
-        select(Project)
-        .where(Project.status == "ACTIVE")
-        .options(selectinload(Project.cameras))
-    )
-    projects = (await session.scalars(stmt)).all()
-
-    # Extract plain values up front so a per-camera rollback never expires iterated ORM objects
-    camera_targets: list[tuple[uuid.UUID, uuid.UUID, str]] = [
-        (project.id, camera.id, camera.stream_url)
-        for project in projects
-        for camera in project.cameras
-        if camera.is_active
-    ]
+    # Extract plain tuples up front so a per-camera rollback never expires iterated ORM objects
+    camera_targets = await monitoring_repo.get_active_camera_targets()
 
     saved_count = 0
     for project_id, camera_id, stream_url in camera_targets:
@@ -189,10 +175,10 @@ async def capture_active_projects_once(
                 commit=True,
             )
             saved_count += 1
-        except Exception as exc:
+        except Exception:
             await session.rollback()
             await asyncio.to_thread(_remove_file_quietly, target_path)
-            logger.error("Ошибка обработки кадра камеры %s: %s", camera_id, exc)
+            logger.exception("Ошибка обработки кадра камеры %s", camera_id)
 
     return saved_count
 
@@ -209,11 +195,15 @@ async def run_vision_task():
                 async with AsyncSessionLocal() as session:
                     cfg = await MonitoringService(session).get_worker_config()
                     await capture_active_projects_once(http_client, session)
-            except Exception as e:
-                logger.error("Ошибка в vision task: %s", e)
+            except Exception:
+                logger.exception("Ошибка в vision task")
 
             await asyncio.sleep(cfg.capture_interval_sec)
 
 
 if __name__ == "__main__":
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] [%(name)s] %(message)s",
+    )
     asyncio.run(run_vision_task())

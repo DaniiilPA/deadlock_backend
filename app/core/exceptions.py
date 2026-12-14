@@ -1,5 +1,59 @@
 from typing import Any
-from app.core.security import AppException
+
+
+class AppException(Exception):
+    def __init__(
+        self,
+        status_code: int,
+        code: str,
+        message: str,
+        details: list[dict[str, Any]] | None = None,
+    ):
+        self.status_code = status_code
+        self.code = code
+        self.message = message
+        self.details = details
+        super().__init__(message)
+
+
+class EmailAlreadyExistsException(AppException):
+    def __init__(self):
+        super().__init__(
+            status_code=409,
+            code="EMAIL_ALREADY_EXISTS",
+            message="Пользователь с таким email уже зарегистрирован",
+            details=None,
+        )
+
+
+class InvalidCredentialsException(AppException):
+    def __init__(self):
+        super().__init__(
+            status_code=401,
+            code="INVALID_CREDENTIALS",
+            message="Неверный email или пароль",
+            details=None,
+        )
+
+
+class UnauthorizedException(AppException):
+    def __init__(self, message: str = "Требуется авторизация"):
+        super().__init__(
+            status_code=401,
+            code="UNAUTHORIZED",
+            message=message,
+            details=None,
+        )
+
+
+class ForbiddenException(AppException):
+    def __init__(self, message: str = "Недостаточно прав для выполнения действия"):
+        super().__init__(
+            status_code=403,
+            code="FORBIDDEN",
+            message=message,
+            details=None,
+        )
 
 
 class DomainException(AppException):

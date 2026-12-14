@@ -5,8 +5,9 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.exceptions import UnauthorizedException
 from app.core.permissions import has_project_access
-from app.core.security import UnauthorizedException, decode_access_token
+from app.core.security import decode_access_token
 from app.db.models import User
 from app.db.session import get_db
 from app.repositories.alert_repo import AlertRepository

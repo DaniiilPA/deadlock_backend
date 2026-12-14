@@ -10,10 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.router import api_router
 from app.core.config import settings
-from app.core.security import AppException
+from app.core.exceptions import AppException
 from app.db.session import engine, get_db
 
-logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("app")
 
 
@@ -25,6 +24,11 @@ def create_app(
     async def lifespan(app: FastAPI):
         os.makedirs(settings.STORAGE_DIR, exist_ok=True)
         if check_db_on_startup:
+            if not logging.getLogger().handlers:
+                logging.basicConfig(
+                    level=logging.INFO,
+                    format="%(asctime)s [%(levelname)s] [%(name)s] %(message)s",
+                )
             logger.info("Проверка подключения к БД...")
             try:
                 async with engine.begin() as conn:
@@ -59,8 +63,8 @@ def create_app(
     async def healthcheck(db: AsyncSession = Depends(get_db)):
         try:
             await db.execute(text("SELECT 1"))
-        except Exception as exc:
-            logger.error("Healthcheck DB failure: %s", exc)
+        except Exception:
+            logger.exception("Healthcheck DB failure")
             return JSONResponse(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 content={"status": "degraded", "database": "unavailable"},
@@ -126,4 +130,9 @@ app = create_app()
 
 if __name__ == "__main__":
     import uvicorn
+
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] [%(name)s] %(message)s",
+    )
     uvicorn.run("app.main:app", host="0.0.0.0", port=8000, reload=True)

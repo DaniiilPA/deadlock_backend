@@ -2,9 +2,10 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
 from fastapi.responses import JSONResponse
 
+from app.api.cookies import delete_refresh_cookie, set_refresh_cookie
 from app.api.dependencies import get_auth_service, get_client_ip, get_current_user, require_roles
 from app.core.config import settings
-from app.core.security import AppException, delete_refresh_cookie, set_refresh_cookie
+from app.core.exceptions import AppException
 from app.db.models import User
 from app.schemas import (
     AuthResponse,
