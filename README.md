@@ -41,6 +41,29 @@
 
 ---
 
+## Внутренняя архитектура и ключевые решения
+
+```mermaid
+flowchart LR
+    UI["fruit-react / HTTP Client"] --> API["API Layer (app/api)"]
+    API --> SVC["Services (app/services)"]
+    SVC --> REPO["Repositories (app/repositories)"]
+    REPO --> DB[("PostgreSQL 16")]
+    SVC --> CORE["Pure Domain & CV Core (app/core)"]
+    WORKER["Worker (app/tasks: vision + analytics + APScheduler)"] --> SVC
+    WORKER --> REPO
+    WORKER --> ML["ML Pipeline (YOLO + MobileNetV3 ReID)"]
+    WORKER --> CORE
+```
+
+- **Строгая слоистость (проверяется AST-тестами):** однонаправленные зависимости (`api → services → repositories → models`), чистый `app/core` без импортов `fastapi` и API-схем, единый формат ошибок `AppException` и типизированные JSONB-контракты (`DetectionItem`, `EmbeddingItem`, `EquipmentSummary`, `AlertDetails`).
+- **Видеоаналитика и логика светофора:** пошаговый трекинг техники с защитой от мерцания YOLO (`app/core/vision_tracking.py`), кросс-камерная 1-to-1 ReID-дедупликация, 5 категорий нарушений (`app/core/site_compliance.py`), светофор `GREEN → YELLOW → RED` («вечно жёлтые» правила для избытка и вспомогательной техники), ночной `RED WORK_OFF_SCHEDULE`, спецстатусы `PURPLE`/`ORANGE` и пининг кадров-улик.
+- **Целостность БД и конкурентность:** единый порядок row-level блокировок (`Project FOR UPDATE → Alert / SpecialStatusWindow`), partial unique индексы (`uq_open_alert_per_project`, `uq_active_special_window_per_project`), `passive_deletes=True` с удалением JPEG при удалении камер и защита от висячих `frame_id`.
+- **Безопасность:** анти-LFI/SSRF при загрузке кадров (`app/core/url_safety.py`: DNS pinning, allowlist хостов, `follow_redirects=False`, проверка magic bytes), проверка владения ресурсом от IDOR, мгновенный отзыв прав при понижении роли, защита последнего `admin`, HttpOnly refresh-cookie с ротацией сессий.
+- **Тестирование и защита контрактов:** 191 unit + integration тест на изолированной `app_db_test` (`SAVEPOINT` rollback), OpenAPI-тест совместимости всех 34 живых ручек `fruit-react` и AST-тесты чистоты слоёв.
+
+---
+
 ## Быстрый старт (Docker Compose)
 
 ### 1. Подготовка окружения
@@ -51,11 +74,11 @@
 cp .env.example .env
 ```
 
-Основные переменные окружения описаны в `.env.example` (`DATABASE_URL`, `TEST_DATABASE_URL`, `JWT_SECRET_KEY`, `CORS_ORIGINS`, `ALLOWED_INTERNAL_CAMERA_HOSTS`, настройки cookie и т.д.).
+Основные переменные окружения описаны в `.env.example` (`DATABASE_URL`, `TEST_DATABASE_URL`, `JWT_SECRET_KEY`, `CORS_ORIGINS`, `ALLOWED_INTERNAL_CAMERA_HOSTS`, настройки cookie и т.д.). В `docker-compose.yml` для локального HTTP-демо по умолчанию выставлен `COOKIE_SECURE=false` (для HTTPS/прода задайте `COOKIE_SECURE=true`).
 
 ### 2. Веса модели (`best.pt`)
 
-Поместите файл весов `best.pt` в корень `BackendHack/`. При отсутствии файла воркер автоматически переключится на встроенный режим симуляции детекций без прерывания пайплайна.
+Поместите файл весов `best.pt` в корень `BackendHack/`. По умолчанию используется безопасный режим `ALLOW_MOCK_ML=false` (без файла весов обработка кадров отклоняется); для локального демо без весов включите симулятор явно через `ALLOW_MOCK_ML=true` в `.env`.
 
 ### 3. Сборка и запуск контейнеров
 
@@ -82,9 +105,9 @@ docker compose up -d --build
 
 | Роль | Email | Пароль | Полномочия |
 | :--- | :--- | :--- | :--- |
-| `Администратор (Департамент)` | `admin@build.ru` | `admin12345` | Создание ОКС, назначение команды, системные настройки, конфиг воркера |
-| `Инженер технадзора` | `engineer@build.ru` | `engineer123` | Реакция на алерты, спецстатусы, каскадный сдвиг, настройки ОКС |
-| `Прораб` | `foreman@build.ru` | `foreman123` | Редактирование плана в `DRAFT`, утверждение, ручной старт/завершение этапов |
+| `Администратор (Департамент)` | `admin@build.ru` | `admin12345` | Создание ОКС, назначение команды, выдача ролей, системные настройки, конфиг воркера |
+| `Инженер технадзора` | `engineer@build.ru` | `engineer123` | Реакция на `RED`-алерты, спецстатусы `PURPLE`/`ORANGE`, отчёты разбора, каскадный сдвиг, досрочное завершение этапов, настройки ОКС |
+| `Прораб` | `foreman@build.ru` | `foreman123` | Редактирование плана в `DRAFT`, утверждение графика, ручной старт этапов, контроль `YELLOW`-алертов |
 
 ---
 
@@ -130,7 +153,7 @@ pytest tests/unit -q
 pytest --cov=app --cov-report=term-missing
 
 # Проверка линтера ruff
-ruff check app tests
+ruff check app tests seed_db.py
 ```
 
 ### Миграции Alembic
