@@ -74,7 +74,6 @@ async def _seed_project(
 async def test_delete_camera_removes_files_uses_passive_deletes_and_prevents_dangling_fk_loop(
     client, db_session, make_user, tmp_path: Path
 ):
-    # Verify ORM passive_deletes configuration (avoids loading all frames into RAM on delete)
     assert Camera.frame_analyses.property.passive_deletes is True
     assert Camera.interval_analytics.property.passive_deletes is True
 
@@ -131,7 +130,6 @@ async def test_delete_camera_removes_files_uses_passive_deletes_and_prevents_dan
     db_session.add(interval)
     await db_session.commit()
 
-    # Open a RED alert pinned to frame_cam1
     alert_svc = AlertService(db_session)
     alert = await alert_svc.sync_violations(
         project.id,
@@ -148,8 +146,6 @@ async def test_delete_camera_removes_files_uses_passive_deletes_and_prevents_dan
     assert alert is not None
     assert alert.trigger_frame_id == frame_cam1.id
 
-    # Delete cam1 via API -> cascades frame_cam1, nulls interval.camera_id and alert.trigger_frame_id,
-    # and removes cam1's JPEG file from disk while leaving cam2's JPEG untouched.
     resp = await client.delete(
         f"/api/v1/cameras/{cam1.id}", headers=auth_headers_for(admin)
     )
@@ -166,20 +162,17 @@ async def test_delete_camera_removes_files_uses_passive_deletes_and_prevents_dan
         is None
     )
 
-    # Tick 1 (no new violations, RED kept): MUST NOT crash with ForeignKeyViolationError
     kept = await alert_svc.sync_violations(project.id, [])
     assert kept is not None
     assert kept.trigger_frame_id is None
     assert kept.details["violations"][0]["frame_id"] is None
 
-    # Inject a dead frame_id again to verify fallback to fresh frame_cam2 on merge
     kept.details["violations"][0]["frame_id"] = str(frame_cam1.id)
     from sqlalchemy.orm.attributes import flag_modified
 
     flag_modified(kept, "details")
     await db_session.commit()
 
-    # Tick 2 (same violation seen with fresh frame_cam2): replaces dead frame_id with frame_cam2
     merged = await alert_svc.sync_violations(
         project.id,
         [
@@ -198,8 +191,6 @@ async def test_delete_camera_removes_files_uses_passive_deletes_and_prevents_dan
     await db_session.refresh(frame_cam2)
     assert frame_cam2.is_saved_for_report is True
 
-    # Inject a second dead frame_id in alert details before resolve_alert ->
-    # resolve_alert must keep only existing frame_ids (and still reject bogus user-provided UUIDs).
     merged.details["violations"].append(
         {
             "type": "EQUIPMENT_IDLE",
@@ -407,12 +398,10 @@ async def test_delete_expired_report_frames_preserves_frames_referenced_by_open_
     stats = await monitoring.cleanup_frames_by_policy(now=now)
     assert stats["report_records_deleted"] == 1
 
-    # Primary and secondary frames attached to OPEN alert must survive both in DB and on disk
     assert await db_session.get(CameraFrameAnalysis, open_frame.id) is not None
     assert open_path.exists()
     assert await db_session.get(CameraFrameAnalysis, secondary_open_frame.id) is not None
     assert secondary_open_path.exists()
-    # Expired frame from RESOLVED alert must be cleaned up
     assert await db_session.get(CameraFrameAnalysis, resolved_frame.id) is None
     assert not resolved_path.exists()
 
@@ -460,7 +449,6 @@ async def test_sync_stage_statuses_blocks_auto_start_over_delayed_and_avoids_loc
     db_session.add_all([stage1, stage2])
     await db_session.commit()
 
-    # Deterministic ordering of active project IDs prevents AB-BA deadlocks across workers
     from app.repositories.project_repo import ProjectRepository
 
     sched_repo = ScheduleRepository(db_session)
@@ -468,9 +456,6 @@ async def test_sync_stage_statuses_blocks_auto_start_over_delayed_and_avoids_loc
     assert active_ids == sorted(active_ids)
     assert project.id in active_ids and other_project.id in active_ids
 
-    # On no-op tick (stage1 already DELAYED, stage2 blocked from auto-starting):
-    # 1) lock_project_status (FOR UPDATE) MUST NOT even be called (no lock leak!)
-    # 2) stage2 MUST stay PLANNED (not auto-started into IN_PROGRESS over DELAYED stage1)
     sched_svc = ScheduleService(db_session, schedule_repo=sched_repo)
     with patch.object(
         sched_repo, "lock_project_status", wraps=sched_repo.lock_project_status
@@ -482,7 +467,6 @@ async def test_sync_stage_statuses_blocks_auto_start_over_delayed_and_avoids_loc
     assert by_order[1].status == "DELAYED"
     assert by_order[2].status == "PLANNED"
 
-    # Foreman can now manually start Stage 2 without hitting 400 "Этап уже находится в работе"
     start_resp = await client.post(
         f"/api/v1/projects/{project.id}/schedules/{stage2.id}/start",
         headers=auth_headers_for(foreman),
@@ -493,8 +477,6 @@ async def test_sync_stage_statuses_blocks_auto_start_over_delayed_and_avoids_loc
     await db_session.refresh(stage1)
     assert stage1.status == "COMPLETED"
 
-    # Positive check: when Stage 1 is COMPLETED and Stage 2 is PLANNED with base_start <= now,
-    # sync_stage_statuses DOES acquire lock, transitions Stage 2 to IN_PROGRESS, and commits!
     stage2.status = "PLANNED"
     stage2.actual_start_date = None
     await db_session.commit()
@@ -506,7 +488,6 @@ async def test_sync_stage_statuses_blocks_auto_start_over_delayed_and_avoids_loc
         assert lock_spy.await_count == 1
     assert {s.sequence_order: s.status for s in synced2}[2] == "IN_PROGRESS"
 
-    # Race check: if project became non-ACTIVE between fast-path and FOR UPDATE, rollback & return []
     stage2.status = "PLANNED"
     stage2.actual_start_date = None
     await db_session.commit()
@@ -534,7 +515,6 @@ async def test_complete_stage_early_resolves_yellow_alert_but_keeps_red_alert_on
     engineer = await make_user(roles=["engineer"])
     now = datetime.now(timezone.utc)
 
-    # Case 1: Project with OPEN YELLOW alert -> completing last stage resolves YELLOW & resets level to GREEN
     proj_y = await _seed_project(db_session, admin.id, suffix="comp_y")
     proj_y.current_alert_level = "YELLOW"
     proj_y.yellow_alert_started_at = now - timedelta(hours=3)
@@ -564,7 +544,6 @@ async def test_complete_stage_early_resolves_yellow_alert_but_keeps_red_alert_on
     )
     db_session.add_all([stage_y, alert_y])
 
-    # Case 2: Project with OPEN RED alert -> completing last stage preserves OPEN RED for engineer review
     proj_r = await _seed_project(db_session, admin.id, suffix="comp_r")
     proj_r.current_alert_level = "RED"
     db_session.add(

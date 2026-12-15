@@ -115,7 +115,7 @@ class ScheduleCompleteEarlyRequest(BaseModel):
 
 class CascadeShiftRequest(BaseModel):
     from_schedule_id: uuid.UUID
-    shift_days: int = Field(..., ge=-3650, le=3650)  # < 0 опережение (влево), > 0 задержка (вправо)
+    shift_days: int = Field(..., ge=-3650, le=3650)  # negative = earlier, positive = delay
     target_timeline: Literal["PHANTOM", "BASE"] = "PHANTOM"
     reason_comment: str = Field(..., min_length=1, max_length=2000)
     document_reference: str | None = Field(default=None, max_length=255)

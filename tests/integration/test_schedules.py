@@ -95,7 +95,6 @@ async def test_schedule_confirm_validation_and_full_lifecycle_audit_user_id(
     foreman_headers = auth_headers_for(foreman)
     engineer_headers = auth_headers_for(engineer)
 
-    # Confirming an empty DRAFT schedule must fail with 400
     empty_confirm = await client.post(
         f"/api/v1/projects/{project.id}/schedules/confirm",
         headers=foreman_headers,
@@ -103,7 +102,6 @@ async def test_schedule_confirm_validation_and_full_lifecycle_audit_user_id(
     assert empty_confirm.status_code == 400
     assert empty_confirm.json()["error"]["code"] == "INVALID_PROJECT_STATUS"
 
-    # Apply template
     start_dt = datetime.now(timezone.utc) + timedelta(days=1)
     applied = await client.post(
         f"/api/v1/projects/{project.id}/schedules/apply-template",
@@ -113,14 +111,12 @@ async def test_schedule_confirm_validation_and_full_lifecycle_audit_user_id(
     assert applied.status_code == 200
     assert applied.json()["created_stages_count"] == 2
 
-    # Confirm schedule transitions DRAFT -> ACTIVE
     confirmed = await client.post(
         f"/api/v1/projects/{project.id}/schedules/confirm",
         headers=foreman_headers,
     )
     assert confirmed.status_code == 200
 
-    # Double confirm must fail with 400
     double_confirm = await client.post(
         f"/api/v1/projects/{project.id}/schedules/confirm",
         headers=foreman_headers,
@@ -128,7 +124,6 @@ async def test_schedule_confirm_validation_and_full_lifecycle_audit_user_id(
     assert double_confirm.status_code == 400
     assert double_confirm.json()["error"]["code"] == "INVALID_PROJECT_STATUS"
 
-    # Fetch schedules
     sched_resp = await client.get(
         f"/api/v1/projects/{project.id}/schedules", headers=foreman_headers
     )
@@ -137,7 +132,6 @@ async def test_schedule_confirm_validation_and_full_lifecycle_audit_user_id(
     assert len(stages) == 2
     stage_2_id = stages[1]["id"]
 
-    # Foreman manually starts stage #2 (auto-completing stage #1) -> AuditTrail must record foreman.id
     started = await client.post(
         f"/api/v1/projects/{project.id}/schedules/{stage_2_id}/start",
         headers=foreman_headers,
@@ -145,7 +139,6 @@ async def test_schedule_confirm_validation_and_full_lifecycle_audit_user_id(
     assert started.status_code == 200
     assert started.json()["status"] == "IN_PROGRESS"
 
-    # Engineer completes stage #2 early -> AuditTrail must record engineer.id
     completed = await client.post(
         f"/api/v1/projects/{project.id}/schedules/{stage_2_id}/complete-early",
         json={
@@ -202,7 +195,6 @@ async def test_cascade_shift_updates_phantom_and_base_timelines(
     orig_base_end = datetime.fromisoformat(stages[0]["base_end_date"])
     orig_phantom_end = datetime.fromisoformat(stages[0]["phantom_end_date"])
 
-    # 1. PHANTOM shift moves phantom dates only
     shift_resp = await client.post(
         f"/api/v1/projects/{project.id}/schedules/cascade-shift",
         json={
@@ -222,7 +214,6 @@ async def test_cascade_shift_updates_phantom_and_base_timelines(
     assert datetime.fromisoformat(after_phantom[0]["base_end_date"]) == orig_base_end
     assert datetime.fromisoformat(after_phantom[0]["phantom_end_date"]) == orig_phantom_end + timedelta(days=3)
 
-    # 2. BASE shift with close_special_status=True shifts base dates and closes active special status window
     now = datetime.now(timezone.utc)
     alert = Alert(
         project_id=project.id,

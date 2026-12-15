@@ -126,7 +126,6 @@ async def test_schedule_idor_blocked_for_cross_project_start_and_complete_early(
     )
     await db_session.flush()
 
-    # Cross-project IDOR attempt: Project A URL + Project B schedule_id
     start_resp = await client.post(
         f"/api/v1/projects/{proj_a.id}/schedules/{sched_b.id}/start",
         headers=auth_headers_for(foreman_a),
@@ -143,7 +142,6 @@ async def test_schedule_idor_blocked_for_cross_project_start_and_complete_early(
     )
     assert complete_resp.status_code == 404
 
-    # Verify Project B's schedule was not modified
     await db_session.refresh(sched_b)
     assert sched_b.status == "PLANNED"
     assert sched_b.actual_start_date is None
@@ -179,7 +177,6 @@ async def test_camera_create_rejects_lfi_and_ssrf_urls(client, db_session, make_
     assert good.status_code == 201
     camera_id = good.json()["id"]
 
-    # PATCH /cameras/{camera_id} must enforce the same LFI/SSRF validation
     for bad_url in (
         "/app/.env",
         "http://169.254.169.254/latest/meta-data/",
@@ -206,7 +203,6 @@ async def test_creator_id_rbac_unified_across_alerts_and_cameras(
     creator_headers = auth_headers_for(creator)
     outsider_headers = auth_headers_for(outsider)
 
-    # Creator (without explicit ProjectAssignment) can read project alerts and manage cameras
     assert (
         await client.get(
             f"/api/v1/alerts?project_id={proj_a.id}", headers=creator_headers
@@ -226,7 +222,6 @@ async def test_creator_id_rbac_unified_across_alerts_and_cameras(
     assert created_cam.status_code == 201
     cam_id = created_cam.json()["id"]
 
-    # Outsider engineer (not creator, not assigned) is forbidden from alerts and camera mutations
     assert (
         await client.get(
             f"/api/v1/alerts?project_id={proj_a.id}", headers=outsider_headers
@@ -248,7 +243,6 @@ async def test_creator_id_rbac_unified_across_alerts_and_cameras(
         await client.delete(f"/api/v1/cameras/{cam_id}", headers=outsider_headers)
     ).status_code == 403
 
-    # Creator can patch and delete their own project's camera
     assert (
         await client.patch(
             f"/api/v1/cameras/{cam_id}",

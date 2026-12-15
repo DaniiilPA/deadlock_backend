@@ -20,13 +20,13 @@ class SpecialStatusResponse(BaseModel):
     id: uuid.UUID
     project_id: uuid.UUID
     alert_id: uuid.UUID
-    type: str  # "PURPLE" или "ORANGE"
+    type: str
     created_by_user_id: uuid.UUID
     start_time: datetime
     target_deadline: datetime
     actual_end_time: datetime | None = None
     reason_comment: str
-    close_comment: str | None = None  # Опционально (при открытии окна здесь NULL)
+    close_comment: str | None = None
 
     model_config = ConfigDict(from_attributes=True)
 

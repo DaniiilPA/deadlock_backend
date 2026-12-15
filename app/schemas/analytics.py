@@ -6,10 +6,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 class LiveSummaryStage(BaseModel):
     name: str
-    days_current: int       # День 14
-    days_total_stage: int   # из 20
-    days_remaining: int     # осталось 6
-    progress_status: str    # "ON_SCHEDULE", "BEHIND_SCHEDULE", "AHEAD_OF_SCHEDULE"
+    days_current: int
+    days_total_stage: int
+    days_remaining: int
+    progress_status: str
 
 
 class LiveSummaryEquipment(BaseModel):
@@ -21,8 +21,8 @@ class LiveSummaryEquipment(BaseModel):
 
 class LiveSummaryResponse(BaseModel):
     project_name: str
-    physical_progress_percent: float  # Реальная готовность по закрытым этапам
-    time_elapsed_percent: float       # Прошедшее время по календарю
+    physical_progress_percent: float
+    time_elapsed_percent: float
     alert_level: str
     special_status: str
     special_status_deadline: datetime | None = None

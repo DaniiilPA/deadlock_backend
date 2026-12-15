@@ -59,7 +59,7 @@ class AuthService:
         ip_address: str | None,
         user_agent: str | None,
     ) -> TokenPair:
-        """Вспомогательный метод выпуска пары токенов (не коммитит сессию)"""
+        """Issue an access/refresh token pair without committing the session."""
         raw_refresh = generate_raw_refresh_token()
         expires_at = datetime.now(timezone.utc) + timedelta(
             seconds=settings.REFRESH_TOKEN_EXPIRE_SECONDS

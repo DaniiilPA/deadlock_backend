@@ -42,7 +42,7 @@ async def get_live_summary(
 )
 async def get_department_overview(
     service: AnalyticsService = Depends(get_analytics_service),
-    current_user: User = Depends(require_roles("admin")),  # Только Департамент
+    current_user: User = Depends(require_roles("admin")),
 ):
     return await service.get_department_overview()
 

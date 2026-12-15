@@ -21,7 +21,7 @@ def get_dictionary_service(session: AsyncSession = Depends(get_db)) -> Dictionar
 @router.get(
     "/project-types",
     response_model=list[ProjectTypeResponse],
-    summary="Список 9 типов ОКС из ТЗ",
+    summary="Справочник типов ОКС",
 )
 async def get_project_types(
     service: DictionaryService = Depends(get_dictionary_service),

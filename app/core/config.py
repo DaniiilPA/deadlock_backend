@@ -10,27 +10,22 @@ _DISALLOWED_JWT_SECRETS = {
 
 
 class Settings(BaseSettings):
-    # Приложение
     APP_NAME: str = "Auth Service"
     DEBUG: bool = False
 
-    # JWT
     JWT_SECRET_KEY: str = Field(..., min_length=32)
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_SECONDS: int = 900
 
-    # Refresh Token & Cookies
     REFRESH_TOKEN_EXPIRE_SECONDS: int = 2592000
     COOKIE_NAME: str = "refresh_token"
     COOKIE_PATH: str = "/api/v1/auth"
     COOKIE_SECURE: bool = True
     COOKIE_SAMESITE: str = "strict"
 
-    # База данных
     DATABASE_URL: str = "postgresql+asyncpg://user:password@localhost:5432/auth_db"
     TEST_DATABASE_URL: str = "postgresql+asyncpg://postgres:postgrespassword@localhost:5432/app_db_test"
 
-    # Хранилище, ML, CORS и разрешённые внутренние хосты камер
     STORAGE_DIR: str = "storage"
     YOLO_MODEL_PATH: str = str(BASE_DIR / "best.pt")
     ALLOW_MOCK_ML: bool = False

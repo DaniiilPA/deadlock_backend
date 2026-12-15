@@ -8,7 +8,7 @@ AlertResolveActionLiteral = Literal["FALSE_ALARM", "PURPLE_STATUS", "ORANGE_STAT
 
 
 class AlertTriggerRequest(BaseModel):
-    """Internal DTO used by analytics worker -> AlertService.sync_violations."""
+    """Input DTO for AlertService.sync_violations."""
 
     project_id: uuid.UUID
     schedule_id: uuid.UUID | None = None

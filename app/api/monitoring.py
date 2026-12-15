@@ -106,14 +106,13 @@ async def get_runtime_worker_config(
     service: MonitoringService = Depends(get_monitoring_service),
     current_user: User = Depends(require_roles("admin")),
 ):
-    """Показывает текущие интервалы опроса, высоту матрицы и активный сценарий."""
     return await service.get_worker_config()
 
 
 @router.put(
     "/monitoring/worker-config",
     response_model=WorkerRuntimeConfig,
-    summary="Изменение параметров воркера на лету (НЕ ДОБАВЛЯТЬ НА ФРОНТ)",
+    summary="Изменение параметров видеоаналитики и воркера (Только Админ)",
 )
 async def update_runtime_worker_config(
     payload: WorkerRuntimeConfig,

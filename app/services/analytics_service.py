@@ -28,13 +28,6 @@ class AnalyticsService:
         self._alert_repo = alert_repo or AlertRepository(session)
 
     async def get_live_summary(self, project_id: uuid.UUID) -> LiveSummaryResponse:
-        """
-        Главная шапка дашборда объекта:
-        - Расчет двух шкал прогресса через calculate_project_progress (факт выполнения vs календарное время)
-        - Карточка текущего этапа и его темпа
-        - Мгновенная сводка по технике со всех камер из последней записи воркера
-        - Статус светофора и спецстатуса
-        """
         project = await self._repo.get_project_for_summary(project_id)
         if not project:
             raise ProjectNotFoundException(project_id)
@@ -42,10 +35,8 @@ class AnalyticsService:
         now = datetime.now(timezone.utc)
         schedules: list[ProjectSchedule] = sorted(project.schedules, key=lambda s: s.sequence_order)
 
-        # Расчет прогресса (Физический + Календарный) через функцию из utils.py
         physical_progress, time_elapsed = calculate_project_progress(schedules, now)
 
-        # Поиск текущего этапа
         current_sched: ProjectSchedule | None = None
         for s in schedules:
             if s.status != "COMPLETED":
@@ -83,12 +74,10 @@ class AnalyticsService:
                 progress_status=progress_status,
             )
 
-        # Сводка по технике (читаем последнюю проектную интервальную запись от воркера без умножения на число камер)
         latest_interval = await self._repo.get_latest_project_interval(project_id)
         active_sum = latest_interval.active_equipment_count if latest_interval else 0
         idle_sum = latest_interval.idle_equipment_count if latest_interval else 0
 
-        # План берем из требований текущего этапа, либо из сводки воркера
         req_count = 0
         if current_sched:
             req_count = sum(r.required_count for r in current_sched.equipment_requirements)
@@ -102,7 +91,6 @@ class AnalyticsService:
             idle_count=idle_sum,
         )
 
-        # Дедлайн активного спецстатуса
         special_window = await self._alert_repo.get_active_special_window(project_id)
         special_deadline = (
             ensure_utc(special_window.target_deadline) if special_window else None
@@ -120,7 +108,6 @@ class AnalyticsService:
         )
 
     async def get_department_overview(self) -> DepartmentOverviewResponse:
-        """Сводная макро-статистика для экрана Департамента / Мэрии"""
         counts = await self._repo.get_department_counts()
         total_lost_hours = await self._repo.get_total_time_lost_hours()
 
@@ -142,7 +129,6 @@ class AnalyticsService:
         limit: int = 50,
         offset: int = 0,
     ) -> list[AuditTrailResponse]:
-        """Журнал юридически значимых действий по объекту"""
         rows = await self._repo.get_audit_trail(
             project_id=project_id,
             action_type=action_type,

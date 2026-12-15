@@ -144,14 +144,12 @@ async def test_dependencies_return_unified_domain_error_codes_for_403_and_404(
     project = await _make_project(db_session, admin.id, suffix="deps")
     await db_session.commit()
 
-    # 1. Missing global role -> 403 FORBIDDEN (not HTTP_403)
     resp_role = await client.get(
         "/api/v1/auth/users", headers=auth_headers_for(plain_user)
     )
     assert resp_role.status_code == 403
     assert resp_role.json()["error"]["code"] == "FORBIDDEN"
 
-    # 2. Missing project on require_project_access -> 404 PROJECT_NOT_FOUND (not HTTP_404)
     resp_missing = await client.get(
         f"/api/v1/projects/{uuid.uuid4()}/schedules",
         headers=auth_headers_for(foreman),
@@ -159,7 +157,6 @@ async def test_dependencies_return_unified_domain_error_codes_for_403_and_404(
     assert resp_missing.status_code == 404
     assert resp_missing.json()["error"]["code"] == "PROJECT_NOT_FOUND"
 
-    # 3. Unassigned foreman on require_project_access -> 403 FORBIDDEN
     resp_unassigned = await client.get(
         f"/api/v1/projects/{project.id}/schedules",
         headers=auth_headers_for(foreman),
@@ -167,7 +164,6 @@ async def test_dependencies_return_unified_domain_error_codes_for_403_and_404(
     assert resp_unassigned.status_code == 403
     assert resp_unassigned.json()["error"]["code"] == "FORBIDDEN"
 
-    # 4. Missing window on require_window_access -> 404 NOT_FOUND
     resp_win = await client.post(
         f"/api/v1/special-statuses/windows/{uuid.uuid4()}/close",
         json={"close_comment": "Закрытие"},
@@ -176,7 +172,6 @@ async def test_dependencies_return_unified_domain_error_codes_for_403_and_404(
     assert resp_win.status_code == 404
     assert resp_win.json()["error"]["code"] == "NOT_FOUND"
 
-    # 5. Existing window accessed by non-engineer (foreman assigned to project) -> 403 FORBIDDEN
     now = datetime.now(timezone.utc)
     db_session.add(
         ProjectAssignment(
@@ -214,7 +209,6 @@ async def test_dependencies_return_unified_domain_error_codes_for_403_and_404(
     assert resp_win_403.status_code == 403
     assert resp_win_403.json()["error"]["code"] == "FORBIDDEN"
 
-    # 6. Legacy alert violation with message=None validates cleanly without 500
     dto = AlertResponse.model_validate(alert)
     assert dto.details is not None
     assert dto.details.violations[0].message == ""
@@ -279,7 +273,6 @@ async def test_single_query_department_counts_typed_registry_row_snapshots_and_j
     db_session.add_all([cam, interval, alert])
     await db_session.commit()
 
-    # 1. Single-query department counts matches exact deltas without double-counting PURPLE/ORANGE
     after = await analytics_repo.get_department_counts()
     assert after["total_projects"] - before["total_projects"] == 5
     assert after["green_count"] - before["green_count"] == 1
@@ -288,19 +281,16 @@ async def test_single_query_department_counts_typed_registry_row_snapshots_and_j
     assert after["purple_count"] - before["purple_count"] == 1
     assert after["orange_count"] - before["orange_count"] == 1
 
-    # 2. ProjectRepository.get_projects_registry returns typed ProjectRegistryRow objects
     project_repo = ProjectRepository(db_session)
     rows = await project_repo.get_projects_registry(user_id=admin.id, is_admin=True)
     assert rows and all(isinstance(r, ProjectRegistryRow) for r in rows)
 
-    # 3. MonitoringService.get_project_cameras_snapshots returns list[CameraSnapshotResponse]
     monitoring = MonitoringService(db_session)
     snaps = await monitoring.get_project_cameras_snapshots(p_green.id)
     assert len(snaps) == 1
     assert isinstance(snaps[0], CameraSnapshotResponse)
     assert snaps[0].camera_id == cam.id
 
-    # 4. Typed JSONB schemas validate ORM rows cleanly
     interval_dto = IntervalAnalyticsResponse.model_validate(interval)
     assert isinstance(interval_dto.equipment_summary, EquipmentSummary)
     assert interval_dto.equipment_summary.required == {"excavator": 1}

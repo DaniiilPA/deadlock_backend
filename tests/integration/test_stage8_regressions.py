@@ -75,7 +75,6 @@ async def test_partial_unique_active_special_window_and_replacement_flush(
     service = AlertService(db_session)
     eng_headers = auth_headers_for(engineer)
 
-    # 1. Resolve first alert -> rejects past target_deadline with 400
     alert1 = await service.sync_violations(
         project.id,
         [
@@ -103,7 +102,6 @@ async def test_partial_unique_active_special_window_and_replacement_flush(
     await db_session.refresh(alert1)
     assert alert1.status == "OPEN"
 
-    # 2. Resolve first alert into PURPLE -> resets yellow_alert_started_at to None
     future_deadline = datetime.now(timezone.utc) + timedelta(hours=12)
     ok_purple = await client.post(
         f"/api/v1/alerts/{alert1.id}/resolve",
@@ -119,7 +117,6 @@ async def test_partial_unique_active_special_window_and_replacement_flush(
     assert project.current_special_status == "PURPLE"
     assert project.yellow_alert_started_at is None
 
-    # 3. DB-level partial unique constraint forbids a second simultaneous active window
     async with db_session.begin_nested():
         db_session.add(
             SpecialStatusWindow(
@@ -135,7 +132,6 @@ async def test_partial_unique_active_special_window_and_replacement_flush(
         with pytest.raises(IntegrityError):
             await db_session.flush()
 
-    # 4. Resolving a second alert into ORANGE cleanly closes old PURPLE window before inserting new one
     alert2 = await service.sync_violations(
         project.id,
         [
@@ -230,7 +226,6 @@ async def test_expire_special_statuses_and_escalate_naive_dt_and_isolation(
         resolved_at=now - timedelta(days=2),
         details={"violations": []},
     )
-    # Naive ISO timestamp inside JSONB escalate_at must be normalized via ensure_utc (no TypeError)
     naive_past_iso = (now - timedelta(hours=1)).replace(tzinfo=None).isoformat()
     alert_naive = Alert(
         project_id=p2.id,
@@ -283,7 +278,6 @@ async def test_expire_special_statuses_and_escalate_naive_dt_and_isolation(
     service = AlertService(db_session)
     special_svc = SpecialStatusService(db_session, alert_repo=service._repo)
 
-    # 1. Escalate alert with naive JSONB escalate_at
     escalated = await service.check_and_escalate_alerts()
     assert alert_naive_id in escalated
     await db_session.refresh(alert_naive)
@@ -291,9 +285,7 @@ async def test_expire_special_statuses_and_escalate_naive_dt_and_isolation(
     assert alert_naive.severity == "RED"
     assert p2.current_alert_level == "RED"
 
-    # 2. Per-window error isolation: inject failure on failing_window, verify expired_window still expires
     real_get_window = service._repo.get_special_window_by_id
-
     async def _flaky_get_window(window_id, *, for_update=False):
         if window_id == failing_window_id:
             raise RuntimeError("Simulated DB lock error on failing project")
@@ -308,7 +300,6 @@ async def test_expire_special_statuses_and_escalate_naive_dt_and_isolation(
     assert expired_window.actual_end_time is not None
     assert p1.current_special_status == "NONE"
 
-    # 3. Verify populate_existing=True reloads stale cached SpecialStatusWindow mutated via SQL
     monkeypatch.setattr(service._repo, "get_special_window_by_id", real_get_window)
     cached_window = await service._repo.get_special_window_by_id(failing_window_id)
     assert cached_window is not None and cached_window.actual_end_time is None
@@ -321,7 +312,6 @@ async def test_expire_special_statuses_and_escalate_naive_dt_and_isolation(
     )
     assert reloaded is not None and reloaded.actual_end_time is not None
 
-    # 4. Subsequent run skips already-closed windows
     assert await special_svc.check_and_expire_special_statuses() == []
 
 
@@ -373,7 +363,6 @@ async def test_bulk_sync_deletes_omitted_honors_allowed_and_validates_fk(
 
     headers = auth_headers_for(admin)
 
-    # 1. Unknown equipment_type returns 400 (NOT 500 FK violation)
     bad_fk = await client.put(
         f"/api/v1/projects/{project.id}/schedules/bulk-sync",
         json={
@@ -395,7 +384,6 @@ async def test_bulk_sync_deletes_omitted_honors_allowed_and_validates_fk(
     )
     assert bad_fk.status_code == 400
 
-    # 2. Duplicate sequence_order returns 400
     dup_order = await client.put(
         f"/api/v1/projects/{project.id}/schedules/bulk-sync",
         json={
@@ -422,7 +410,6 @@ async def test_bulk_sync_deletes_omitted_honors_allowed_and_validates_fk(
     )
     assert dup_order.status_code == 400
 
-    # 3. Omitting s2 deletes it, and allowed_equipment on s1 is preserved
     sync_ok = await client.put(
         f"/api/v1/projects/{project.id}/schedules/bulk-sync",
         json={
@@ -490,7 +477,6 @@ async def test_schedule_lifecycle_draft_guards_completed_transition_and_base_shi
 
     headers = auth_headers_for(admin)
 
-    # DRAFT guards block start, complete-early, and cascade-shift
     assert (
         await client.post(
             f"/api/v1/projects/{project.id}/schedules/{stage.id}/start",
@@ -520,14 +506,12 @@ async def test_schedule_lifecycle_draft_guards_completed_transition_and_base_shi
         )
     ).status_code == 400
 
-    # Confirm schedule -> ACTIVE
     assert (
         await client.post(
             f"/api/v1/projects/{project.id}/schedules/confirm", headers=headers
         )
     ).status_code == 200
 
-    # Cannot manually start an already-DELAYED stage (preserves original actual_start_date)
     start_delayed = await client.post(
         f"/api/v1/projects/{project.id}/schedules/{stage.id}/start",
         headers=headers,
@@ -535,7 +519,6 @@ async def test_schedule_lifecycle_draft_guards_completed_transition_and_base_shi
     assert start_delayed.status_code == 400
     assert start_delayed.json()["error"]["code"] == "INVALID_PROJECT_STATUS"
 
-    # Shift DELAYED stage +20 days into future on BASE -> reverts to PLANNED & syncs phantom dates
     shift_resp = await client.post(
         f"/api/v1/projects/{project.id}/schedules/cascade-shift",
         json={
@@ -553,14 +536,12 @@ async def test_schedule_lifecycle_draft_guards_completed_transition_and_base_shi
     assert stage.phantom_start_date == stage.base_start_date
     assert stage.phantom_end_date == stage.base_end_date
 
-    # Live summary immediately sees NOT_STARTED (reflecting synced phantom dates)
     summary = await client.get(
         f"/api/v1/projects/{project.id}/live-summary", headers=headers
     )
     assert summary.status_code == 200
     assert summary.json()["current_stage"]["progress_status"] == "NOT_STARTED"
 
-    # Complete the only stage -> project transitions to COMPLETED and cannot be re-started
     done = await client.post(
         f"/api/v1/projects/{project.id}/schedules/{stage.id}/complete-early",
         json={
@@ -580,7 +561,6 @@ async def test_schedule_lifecycle_draft_guards_completed_transition_and_base_shi
     ).all()
     assert "PROJECT_COMPLETED" in audits
 
-    # Re-opening or re-completing COMPLETED stage is rejected
     assert (
         await client.post(
             f"/api/v1/projects/{project.id}/schedules/{stage.id}/start",
@@ -639,7 +619,6 @@ async def test_cascade_shift_is_atomic_single_commit_and_rolls_back_on_error(
     service = ScheduleService(db_session)
     real_commit = db_session.commit
 
-    # 1. If final commit raises, NO intermediate commit occurred in sync_stage_statuses -> full rollback
     async def _failing_commit():
         raise RuntimeError("Simulated commit failure")
 
@@ -660,7 +639,6 @@ async def test_cascade_shift_is_atomic_single_commit_and_rolls_back_on_error(
     assert stage.base_start_date == orig_start
     assert stage.status == "PLANNED"
 
-    # 2. On success, cascade_shift commits strictly ONCE (no premature commit inside sync_stage_statuses)
     commit_calls = 0
 
     async def _counting_commit():
@@ -717,7 +695,6 @@ async def test_demoted_creator_and_assigned_engineer_lose_access_and_last_admin_
     creator_headers = auth_headers_for(creator_eng)
     assigned_headers = auth_headers_for(assigned_eng)
 
-    # Cannot demote the last active admin
     demote_last = await client.patch(
         "/api/v1/auth/users/roles",
         json={"email": "only.admin@example.com", "roles": ["user"]},
@@ -726,7 +703,6 @@ async def test_demoted_creator_and_assigned_engineer_lose_access_and_last_admin_
     assert demote_last.status_code == 400
     assert demote_last.json()["error"]["code"] == "LAST_ADMIN_PROTECTED"
 
-    # Before demotion: both see the project
     assert (
         await client.get(f"/api/v1/projects/{project.id}", headers=creator_headers)
     ).status_code == 200
@@ -734,7 +710,6 @@ async def test_demoted_creator_and_assigned_engineer_lose_access_and_last_admin_
         await client.get(f"/api/v1/projects/{project.id}", headers=assigned_headers)
     ).status_code == 200
 
-    # Demote both to plain ["user"]
     for email in ("creator.eng@example.com", "assigned.eng@example.com"):
         res = await client.patch(
             "/api/v1/auth/users/roles",
@@ -743,7 +718,6 @@ async def test_demoted_creator_and_assigned_engineer_lose_access_and_last_admin_
         )
         assert res.status_code == 200
 
-    # After demotion: both immediately lose project detail, alerts, cameras, and registry visibility
     for hdrs in (creator_headers, assigned_headers):
         assert (
             await client.get(f"/api/v1/projects/{project.id}", headers=hdrs)
@@ -769,7 +743,6 @@ async def test_demoted_creator_and_assigned_engineer_lose_access_and_last_admin_
 async def test_refresh_401_sends_delete_cookie_and_respects_cookie_name_and_pagination(
     client, db_session, make_user, monkeypatch: pytest.MonkeyPatch
 ):
-    # 1. Invalid refresh cookie must return 401 AND send Set-Cookie with Max-Age=0
     monkeypatch.setattr(settings, "COOKIE_NAME", "custom_refresh_cookie")
     bad_refresh = await client.post(
         "/api/v1/auth/refresh",
@@ -780,7 +753,6 @@ async def test_refresh_401_sends_delete_cookie_and_respects_cookie_name_and_pagi
     assert "custom_refresh_cookie=" in set_cookie_header
     assert "Max-Age=0" in set_cookie_header
 
-    # 2. Register & refresh using custom COOKIE_NAME succeeds
     reg = await client.post(
         "/api/v1/auth/register",
         json={
@@ -801,7 +773,6 @@ async def test_refresh_401_sends_delete_cookie_and_respects_cookie_name_and_pagi
     rotated = ok_refresh.cookies["custom_refresh_cookie"]
     assert rotated != raw_cookie
 
-    # Logout honors custom COOKIE_NAME
     logout_resp = await client.post(
         "/api/v1/auth/logout",
         headers={"Cookie": f"custom_refresh_cookie={rotated}"},
@@ -813,7 +784,6 @@ async def test_refresh_401_sends_delete_cookie_and_respects_cookie_name_and_pagi
     )
     assert after_logout.status_code == 401
 
-    # 3. Pagination bounds on /auth/users and /special-statuses/projects/{id}/orange-reports
     admin = await make_user(roles=["admin"])
     ptype = await _create_project_type(db_session)
     proj = Project(
@@ -837,7 +807,6 @@ async def test_refresh_401_sends_delete_cookie_and_respects_cookie_name_and_pagi
         resp = await client.get(url, headers=headers)
         assert resp.status_code == 400, f"Expected 400 for {url}, got {resp.status_code}"
 
-    # 4. Inactive ProjectType is rejected on POST /projects
     inactive_type = await _create_project_type(db_session, is_active=False)
     bad_proj = await client.post(
         "/api/v1/projects",
@@ -921,7 +890,6 @@ async def test_department_overview_no_double_counting_and_live_summary_days_clam
         == data["total_projects"]
     )
 
-    # Verify days_current <= days_total_stage at exact boundary now == c_end
     now = datetime.now(timezone.utc)
     green_proj = projects[0]
     stage = ProjectSchedule(
@@ -944,7 +912,6 @@ async def test_department_overview_no_double_counting_and_live_summary_days_clam
     assert summary.current_stage.days_total_stage == 5
     assert summary.current_stage.days_current == 5
 
-    # Verify orange_reports list endpoint works with limit & offset
     alert = Alert(
         project_id=green_proj.id,
         severity="RED",

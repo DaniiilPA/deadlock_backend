@@ -20,7 +20,6 @@ async def test_register_normalizes_email_and_rejects_case_insensitive_duplicate(
     assert body["access_token"]
     assert settings.COOKIE_NAME in resp.cookies
 
-    # Registering again with different case must return 409 EMAIL_ALREADY_EXISTS
     dup = await client.post(
         "/api/v1/auth/register",
         json={**payload, "email": "NEW.USER@example.com"},
@@ -43,7 +42,6 @@ async def test_login_me_refresh_rotation_and_logout(client):
     assert reg.status_code == 201
     initial_cookie = reg.cookies[settings.COOKIE_NAME]
 
-    # Login with uppercase email works
     login_resp = await client.post(
         "/api/v1/auth/login",
         json={"email": "ROTATE@EXAMPLE.COM", "password": "StrongPassword123"},
@@ -53,7 +51,6 @@ async def test_login_me_refresh_rotation_and_logout(client):
     login_cookie = login_resp.cookies[settings.COOKIE_NAME]
     assert login_cookie != initial_cookie
 
-    # Wrong password returns 401
     bad_login = await client.post(
         "/api/v1/auth/login",
         json={"email": "rotate@example.com", "password": "WrongPassword999"},
@@ -61,33 +58,28 @@ async def test_login_me_refresh_rotation_and_logout(client):
     assert bad_login.status_code == 401
     assert bad_login.json()["error"]["code"] == "INVALID_CREDENTIALS"
 
-    # /me succeeds with access token
     me_resp = await client.get(
         "/api/v1/auth/me", headers={"Authorization": f"Bearer {access_token}"}
     )
     assert me_resp.status_code == 200
     assert me_resp.json()["email"] == "rotate@example.com"
 
-    # Refresh rotates refresh_token cookie over https://test
     refresh_resp = await client.post("/api/v1/auth/refresh")
     assert refresh_resp.status_code == 200
     assert refresh_resp.json()["access_token"]
     rotated_cookie = refresh_resp.cookies[settings.COOKIE_NAME]
     assert rotated_cookie != login_cookie
 
-    # Replaying the old (pre-rotation) refresh cookie must fail with 401
     replay_resp = await client.post(
         "/api/v1/auth/refresh",
         headers={"Cookie": f"{settings.COOKIE_NAME}={login_cookie}"},
     )
     assert replay_resp.status_code == 401
 
-    # Logout revokes active session
     client.cookies.set(settings.COOKIE_NAME, rotated_cookie)
     logout_resp = await client.post("/api/v1/auth/logout")
     assert logout_resp.status_code == 200
 
-    # Refresh after logout fails with 401
     after_logout = await client.post("/api/v1/auth/refresh")
     assert after_logout.status_code == 401
 
@@ -133,7 +125,6 @@ async def test_role_management_rbac_and_validation(client, make_user):
     admin = await make_user(roles=["admin"])
     regular = await make_user(email="target@example.com", roles=["user"])
 
-    # Non-admin cannot list users or update roles
     assert (
         await client.get("/api/v1/auth/users", headers=auth_headers_for(regular))
     ).status_code == 403
@@ -145,7 +136,6 @@ async def test_role_management_rbac_and_validation(client, make_user):
         )
     ).status_code == 403
 
-    # Invalid role is rejected with 400
     bad_role = await client.patch(
         "/api/v1/auth/users/roles",
         json={"email": "target@example.com", "roles": ["superadmin"]},
@@ -153,7 +143,6 @@ async def test_role_management_rbac_and_validation(client, make_user):
     )
     assert bad_role.status_code == 400
 
-    # Valid roles are deduplicated and email lookup is case-insensitive
     ok = await client.patch(
         "/api/v1/auth/users/roles",
         json={"email": "TARGET@example.com", "roles": ["engineer", "engineer", "foreman"]},

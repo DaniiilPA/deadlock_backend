@@ -74,12 +74,10 @@ async def test_worker_config_db_persistence_and_validation(client, db_session, m
     admin_headers = auth_headers_for(admin)
     eng_headers = auth_headers_for(engineer)
 
-    # GET returns persisted or default config
     initial = await client.get("/api/v1/monitoring/worker-config", headers=admin_headers)
     assert initial.status_code == 200
     assert "capture_interval_sec" in initial.json()
 
-    # Non-admin cannot PUT worker-config
     forbidden = await client.put(
         "/api/v1/monitoring/worker-config",
         json={
@@ -94,7 +92,6 @@ async def test_worker_config_db_persistence_and_validation(client, db_session, m
     )
     assert forbidden.status_code == 403
 
-    # Invalid bounds rejected by project validation error handler (400 VALIDATION_ERROR)
     invalid = await client.put(
         "/api/v1/monitoring/worker-config",
         json={
@@ -110,7 +107,6 @@ async def test_worker_config_db_persistence_and_validation(client, db_session, m
     assert invalid.status_code == 400
     assert invalid.json()["error"]["code"] == "BAD_REQUEST"
 
-    # Admin PUT persists into PostgreSQL worker_configs singleton row (id=1)
     payload = {
         "capture_interval_sec": 4,
         "analytics_interval_sec": 12,
@@ -128,7 +124,6 @@ async def test_worker_config_db_persistence_and_validation(client, db_session, m
     assert updated.status_code == 200
     assert updated.json() == payload
 
-    # Re-read via API and via MonitoringService directly
     fetched = await client.get("/api/v1/monitoring/worker-config", headers=admin_headers)
     assert fetched.status_code == 200
     assert fetched.json() == payload
@@ -136,7 +131,6 @@ async def test_worker_config_db_persistence_and_validation(client, db_session, m
     svc_cfg = await MonitoringService(db_session).get_worker_config()
     assert svc_cfg.model_dump() == payload
 
-    # If the singleton row is absent, GET returns defaults and PUT re-inserts id=1 cleanly
     await db_session.execute(delete(WorkerConfig))
     await db_session.flush()
     fallback_cfg = await MonitoringService(db_session).get_worker_config()
@@ -170,7 +164,6 @@ async def test_system_settings_global_inheritance_and_project_override(
     db_session.add(ptype)
     await db_session.flush()
 
-    # Non-admin cannot modify global settings
     forbidden_global = await client.put(
         "/api/v1/dictionaries/system-settings",
         json={
@@ -182,7 +175,6 @@ async def test_system_settings_global_inheritance_and_project_override(
     )
     assert forbidden_global.status_code == 403
 
-    # Invalid global settings rejected by project validation error handler (400 VALIDATION_ERROR)
     bad = await client.put(
         "/api/v1/dictionaries/system-settings",
         json={
@@ -195,7 +187,6 @@ async def test_system_settings_global_inheritance_and_project_override(
     assert bad.status_code == 400
     assert bad.json()["error"]["code"] == "BAD_REQUEST"
 
-    # Set global settings (backward-compatible 3-field payload gets default work hours)
     put_global = await client.put(
         "/api/v1/dictionaries/system-settings",
         json={
@@ -215,7 +206,6 @@ async def test_system_settings_global_inheritance_and_project_override(
         "site_timezone": "Europe/Moscow",
     }
 
-    # Newly created project inherits global settings dynamically
     created = await client.post(
         "/api/v1/projects",
         json={"name": "Inheriting Site", "address": "Global St 1", "type_id": str(ptype.id)},
@@ -237,7 +227,6 @@ async def test_system_settings_global_inheritance_and_project_override(
         "site_timezone": "Europe/Moscow",
     }
 
-    # Updating global settings immediately propagates to projects without override
     await client.put(
         "/api/v1/dictionaries/system-settings",
         json={
@@ -262,7 +251,6 @@ async def test_system_settings_global_inheritance_and_project_override(
         "site_timezone": "Asia/Yekaterinburg",
     }
 
-    # Foreman assigned to project still cannot modify project settings (only engineer/admin)
     db_session.add(
         ProjectAssignment(
             project_id=uuid.UUID(project_id),
@@ -282,7 +270,6 @@ async def test_system_settings_global_inheritance_and_project_override(
     )
     assert forbidden_proj.status_code == 403
 
-    # Setting 3-field per-project override inherits global work hours/timezone (doesn't clobber to defaults!)
     override = await client.put(
         f"/api/v1/projects/{project_id}/settings",
         json={
@@ -302,7 +289,6 @@ async def test_system_settings_global_inheritance_and_project_override(
         "site_timezone": "Asia/Yekaterinburg",
     }
 
-    # Updating global settings with legacy 3-field payload preserves configured work hours/timezone
     global_legacy_put = await client.put(
         "/api/v1/dictionaries/system-settings",
         json={
@@ -330,8 +316,7 @@ async def test_analytics_respects_system_settings_timeout_and_idle_lookback(
     admin = await make_user(roles=["admin"])
     _ptype, project, cam = await _seed_project(db_session, admin.id)
 
-    # Deterministic daytime timestamp (12:00 UTC == 15:00 Europe/Moscow)
-    now = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)
+    now = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)  # 15:00 MSK
     stage = ProjectSchedule(
         project_id=project.id,
         stage_name="Земляные работы",
@@ -353,7 +338,6 @@ async def test_analytics_respects_system_settings_timeout_and_idle_lookback(
         )
     )
 
-    # Per-project SystemSetting: 6h escalation timeout, 10m frame lookback window
     db_session.add(
         SystemSetting(
             project_id=project.id,
@@ -367,7 +351,6 @@ async def test_analytics_respects_system_settings_timeout_and_idle_lookback(
     monitoring = MonitoringService(db_session)
     cfg = WorkerRuntimeConfig(window_frames_count=10, idle_pixel_threshold=15.0)
 
-    # Two STALE frames (25m and 24m ago, older than idle_threshold_minutes=10) -> must be ignored
     for mins_ago in (25, 24):
         await monitoring.record_frame_analysis(
             camera_id=cam.id,
@@ -383,7 +366,6 @@ async def test_analytics_respects_system_settings_timeout_and_idle_lookback(
     skipped = await run_analytics_once(db_session, cfg, now=now)
     assert skipped == 0
 
-    # Two FRESH stationary frames (2m and 1m ago, within 10m lookback) -> triggers YELLOW EQUIPMENT_IDLE
     for mins_ago in (2, 1):
         await monitoring.record_frame_analysis(
             camera_id=cam.id,
@@ -406,7 +388,6 @@ async def test_analytics_respects_system_settings_timeout_and_idle_lookback(
     assert alert.severity == "YELLOW"
     assert alert.trigger_type == "EQUIPMENT_IDLE"
     assert alert.escalate_at is not None
-    # Must use SystemSetting.yellow_to_red_timeout_hours=6 (NOT hardcoded 24h)
     delta_hours = (alert.escalate_at - alert.triggered_at).total_seconds() / 3600.0
     assert delta_hours == pytest.approx(6.0, abs=0.05)
 
@@ -419,7 +400,6 @@ async def test_cleanup_frames_by_policy_applies_worker_minutes_and_per_project_r
     _pt_a, proj_a, cam_a = await _seed_project(db_session, admin.id)
     _pt_b, proj_b, cam_b = await _seed_project(db_session, admin.id)
 
-    # Ensure clean global setting (7 days) and per-project override for B (2 days)
     await db_session.execute(delete(SystemSetting).where(SystemSetting.project_id.is_(None)))
     db_session.add_all(
         [
@@ -441,8 +421,7 @@ async def test_cleanup_frames_by_policy_applies_worker_minutes_and_per_project_r
     monitoring = MonitoringService(db_session)
     await monitoring.update_worker_config(WorkerRuntimeConfig(frame_retention_minutes=5))
 
-    # Deterministic daytime timestamp (12:00 UTC == 15:00 Europe/Moscow)
-    now = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)
+    now = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)  # 15:00 MSK
     f_a_transient_old = tmp_path / "a_transient_old.jpg"
     f_a_transient_new = tmp_path / "a_transient_new.jpg"
     f_a_report_4d = tmp_path / "a_report_4d.jpg"
@@ -506,9 +485,9 @@ async def test_cleanup_frames_by_policy_applies_worker_minutes_and_per_project_r
 
     assert not f_a_transient_old.exists()
     assert f_a_transient_new.exists()
-    assert f_a_report_4d.exists()  # 4d < 7d global retention
-    assert not f_a_report_10d.exists()  # 10d > 7d global retention
-    assert not f_b_report_4d.exists()  # 4d > 2d project B override
+    assert f_a_report_4d.exists()
+    assert not f_a_report_10d.exists()
+    assert not f_b_report_4d.exists()
 
 
 @pytest.mark.integration
@@ -517,7 +496,6 @@ async def test_db_constraints_enforced_by_postgresql(db_session, make_user):
     engineer = await make_user(roles=["engineer"])
     _ptype, project, _cam = await _seed_project(db_session, admin.id)
 
-    # 1. UNIQUE(project_id, user_id) on project_assignments
     db_session.add(
         ProjectAssignment(
             project_id=project.id,
@@ -538,7 +516,6 @@ async def test_db_constraints_enforced_by_postgresql(db_session, make_user):
             )
             await db_session.flush()
 
-    # 2. Partial unique index uq_system_settings_global (at most 1 row WHERE project_id IS NULL)
     await db_session.execute(delete(SystemSetting).where(SystemSetting.project_id.is_(None)))
     db_session.add(SystemSetting(project_id=None))
     await db_session.flush()
@@ -548,7 +525,6 @@ async def test_db_constraints_enforced_by_postgresql(db_session, make_user):
             db_session.add(SystemSetting(project_id=None))
             await db_session.flush()
 
-    # 3. CheckConstraint ck_worker_configs_singleton (id must be 1)
     with pytest.raises(IntegrityError):
         async with db_session.begin_nested():
             db_session.add(WorkerConfig(id=2))

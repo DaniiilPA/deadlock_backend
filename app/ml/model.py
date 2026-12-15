@@ -38,7 +38,6 @@ class ModelPipeline:
         self.reid_model = None
         self.device = "cuda" if (HAS_ML_LIBS and torch.cuda.is_available()) else "cpu"
 
-        # Загрузка детектора YOLO (Модель 1)
         if HAS_ML_LIBS and os.path.exists(self.yolo_path):
             try:
                 self.yolo_model = YOLO(self.yolo_path)
@@ -60,7 +59,6 @@ class ModelPipeline:
                 self.yolo_path,
             )
 
-        # Легковесный экстрактор векторов ReID (Модель 2 на базе MobileNetV3)
         if HAS_ML_LIBS:
             try:
                 base_model = models.mobilenet_v3_small(
@@ -86,7 +84,6 @@ class ModelPipeline:
                 )
 
     def extract_embedding(self, crop_image: Image.Image) -> list[float]:
-        """Превращает вырезанную картинку машины в нормализованный вектор признаков."""
         if self.reid_model and HAS_ML_LIBS:
             try:
                 tensor = self.transform(crop_image).unsqueeze(0).to(self.device)
@@ -99,20 +96,13 @@ class ModelPipeline:
             except Exception as exc:
                 logger.warning("Сбой MobileNetV3 ReID, переход на 64-dim фоллбэк: %s", exc)
 
-        # Полная 8x8 grayscale-матрица (64 float по всей площади кропа, а не только верхние строки)
+        # 8x8 grayscale fallback embedding across the full crop area
         stat = np.asarray(crop_image.convert("L").resize((8, 8)), dtype=np.float32).flatten()
         norm = float(np.linalg.norm(stat)) or 1.0
         return [round(float(v), 5) for v in (stat / norm)]
 
     def process_frame(self, image_path: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        """
-        Главный метод инференса:
-        Вход: путь к файлу картинки (jpg/png)
-        Выход:
-          - detection_result: список словарей с боксами и классами
-          - embeddings_data: список словарей с векторами признаков
-        Поднимает исключение при отсутствии/повреждении кадра или недоступности весов (когда ALLOW_MOCK_ML=False).
-        """
+        """Run object detection and ReID embedding extraction on an image file."""
         if not os.path.exists(image_path):
             raise FileNotFoundError(f"Кадр не найден по пути: {image_path}")
 
@@ -173,7 +163,6 @@ class ModelPipeline:
                     f"YOLO модель не загружена (путь: '{self.yolo_path}') и ALLOW_MOCK_ML=false"
                 )
 
-            # Явный демо-эмулятор (только при ALLOW_MOCK_ML=true)
             mock_objects = [
                 ("excavator", 0.92, [int(w * 0.15), int(h * 0.25), int(w * 0.45), int(h * 0.65)]),
                 ("dump_truck", 0.89, [int(w * 0.55), int(h * 0.30), int(w * 0.85), int(h * 0.70)]),

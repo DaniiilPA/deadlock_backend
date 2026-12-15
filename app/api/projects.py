@@ -46,7 +46,7 @@ async def create_project(
 @router.get(
     "",
     response_model=list[ProjectListItemResponse],
-    summary="Реестр строек города (Админ видит все, сотрудники, только свои)",
+    summary="Реестр строек города (Админ видит все, сотрудники — только свои)",
 )
 async def list_projects(
     status: str | None = None,

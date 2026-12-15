@@ -1,4 +1,4 @@
-﻿"""one_open_alert_per_project
+"""one_open_alert_per_project
 
 Revision ID: a1b2c3d4e5f6
 Revises: 10e159511290

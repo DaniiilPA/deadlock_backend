@@ -85,7 +85,7 @@ PROJECT_TYPE_MAPPING = {
 
 
 def parse_required_equipment(raw_text: str) -> list[dict]:
-    """Парсинг строки вида 'BULLDOZER: 1, DUMP_TRUCK: 2'"""
+    """Parse a string like 'BULLDOZER: 1, DUMP_TRUCK: 2'."""
     if not raw_text or not raw_text.strip():
         return []
     result = []
@@ -105,7 +105,7 @@ def parse_required_equipment(raw_text: str) -> list[dict]:
 
 
 def parse_allowed_equipment(raw_text: str) -> list[str]:
-    """Парсинг строки вида 'EXCAVATOR, DUMP_TRUCK'"""
+    """Parse a string like 'EXCAVATOR, DUMP_TRUCK'."""
     if not raw_text or not raw_text.strip():
         return []
     result = []

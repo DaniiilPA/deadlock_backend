@@ -26,26 +26,21 @@ from .projects import (
 )
 
 __all__ = [
-    # Base & Auth
     "Base",
     "User",
     "RefreshToken",
-    # Dictionaries & Settings
     "ProjectType",
     "EquipmentType",
     "StageTemplate",
     "SystemSetting",
-    # Projects & Schedules
     "Project",
     "ProjectAssignment",
     "ProjectSchedule",
     "StageEquipmentRequirement",
-    # Monitoring & ML
     "Camera",
     "CameraFrameAnalysis",
     "CameraIntervalAnalytics",
     "WorkerConfig",
-    # Incidents, Resolutions & Audit
     "Alert",
     "AlertResolution",
     "SpecialStatusWindow",

@@ -72,31 +72,26 @@ from .analytics import (
 )
 
 __all__ = [
-    # common
     "ErrorDetail",
     "ErrorBody",
     "ErrorResponse",
     "MessageResponse",
-    # users
     "UserRegisterRequest",
     "UserLoginRequest",
     "UserRolesUpdateByEmailRequest",
     "UserResponse",
     "AuthResponse",
     "TokenRefreshResponse",
-    # dictionaries
     "ProjectTypeResponse",
     "EquipmentTypeResponse",
     "SystemSettingsResponse",
     "SystemSettingsUpdate",
-    # projects
     "ProjectCreate",
     "ProjectUpdate",
     "ProjectAssignmentCreate",
     "ProjectAssignmentResponse",
     "ProjectDetailResponse",
     "ProjectListItemResponse",
-    # schedules
     "ScheduleStatusEnum",
     "ApplyTemplateRequest",
     "ApplyTemplateResponse",
@@ -108,7 +103,6 @@ __all__ = [
     "ScheduleCompleteEarlyRequest",
     "CascadeShiftRequest",
     "CascadeShiftResponse",
-    # monitoring
     "CameraCreate",
     "CameraUpdate",
     "CameraResponse",
@@ -118,18 +112,15 @@ __all__ = [
     "IntervalAnalyticsResponse",
     "CameraSnapshotResponse",
     "WorkerRuntimeConfig",
-    # alerts
     "AlertDetails",
     "AlertTriggerRequest",
     "AlertResolveRequest",
     "AlertResponse",
     "AlertViolationItem",
-    # special_statuses
     "SpecialStatusCloseRequest",
     "SpecialStatusResponse",
     "OrangeStatusReportCreate",
     "OrangeStatusReportResponse",
-    # analytics
     "LiveSummaryStage",
     "LiveSummaryEquipment",
     "LiveSummaryResponse",

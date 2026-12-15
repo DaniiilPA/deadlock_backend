@@ -41,7 +41,6 @@ class ProjectService:
         self._dict_service = DictionaryService(session, repo=dict_repo)
 
     async def create_project(self, data: ProjectCreate, creator_id: uuid.UUID) -> Project:
-        """Создание новой карточки ОКС в статусе DRAFT"""
         project_type = await self._repo.get_project_type_by_id(data.type_id)
         if not project_type:
             raise EntityNotFoundException("Выбранный тип проекта не существует")
@@ -103,7 +102,6 @@ class ProjectService:
             min_start = row.min_start_date
             max_end = row.max_end_date
 
-            # Календарное время: расчет по двум готовым датам
             time_elapsed = 0.0
             if min_start and max_end:
                 total_span = (max_end - min_start).total_seconds()
@@ -143,14 +141,12 @@ class ProjectService:
         return project
 
     async def get_team(self, project_id: uuid.UUID) -> list[ProjectAssignment]:
-        """Получение списка назначенных на стройку сотрудников"""
         await self.get_project(project_id)
         return list(await self._repo.get_project_assignments(project_id))
 
     async def assign_user(
         self, project_id: uuid.UUID, data: ProjectAssignmentCreate
     ) -> ProjectAssignment:
-        """Привязка прораба или инженера к конкретной стройке (по UUID или по Email)"""
         project = await self.get_project(project_id)
 
         raw_identifier = data.user_id.strip()

@@ -124,7 +124,7 @@ class MonitoringRepository:
     async def get_latest_frames_for_all_cameras(
         self, project_id: uuid.UUID
     ) -> Sequence[CameraFrameAnalysis]:
-        """Возвращает последний просчитанный кадр по каждой камере объекта"""
+        """Return the latest processed frame for each camera of a project."""
         query = (
             select(CameraFrameAnalysis)
             .where(

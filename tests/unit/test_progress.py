@@ -47,8 +47,6 @@ def test_calculate_project_progress_caps_active_stage_at_95_percent():
         FakeSchedule(t0, t0 + timedelta(days=10), "COMPLETED"),
         FakeSchedule(t0 + timedelta(days=10), t0 + timedelta(days=20), "IN_PROGRESS"),
     ]
-    # Way past stage 2 end date: active stage contribution must be capped at 95% of its duration
-    # Earned = 10 + 9.5 = 19.5 out of 20 => 97.5%
     physical, elapsed = calculate_project_progress(schedules, t0 + timedelta(days=30))
     assert physical == 97.5
     assert elapsed == 150.0
@@ -70,7 +68,6 @@ def test_calculate_project_progress_only_first_active_stage_contributes():
         FakeSchedule(t0, t0 + timedelta(days=10), "IN_PROGRESS"),
         FakeSchedule(t0, t0 + timedelta(days=10), "DELAYED"),
     ]
-    # Halfway through stage 1: 5 / 20 = 25.0% (stage 2 is ignored for current_stage_contributed_seconds)
     physical, elapsed = calculate_project_progress(schedules, t0 + timedelta(days=5))
     assert physical == 25.0
     assert elapsed == 50.0

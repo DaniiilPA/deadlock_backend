@@ -82,8 +82,8 @@ def test_model_pipeline_clamps_and_skips_degenerate_bboxes(
     fake_result = MagicMock()
     fake_result.names = {0: "Excavator"}
     fake_result.boxes = [
-        _fake_box(0, 0.9, [50.0, 50.0, 50.0, 100.0]),  # degenerate width=0 -> skipped
-        _fake_box(0, 0.85, [-10.0, -5.0, 250.0, 180.0]),  # out-of-bounds -> clamped to [0, 0, 200, 150]
+        _fake_box(0, 0.9, [50.0, 50.0, 50.0, 100.0]),
+        _fake_box(0, 0.85, [-10.0, -5.0, 250.0, 180.0]),
     ]
     pipeline.yolo_model = MagicMock(return_value=[fake_result])
 
@@ -101,7 +101,6 @@ def test_extract_embedding_fallback_covers_full_8x8_grayscale_crop(
     monkeypatch: pytest.MonkeyPatch,
 ):
     monkeypatch.setattr(model_module, "HAS_ML_LIBS", False)
-    # Top half black, bottom half white -> full 8x8 grayscale captures bottom half (unlike old RGB[:64] bug)
     img = Image.new("RGB", (64, 64), color=(0, 0, 0))
     for y in range(32, 64):
         for x in range(64):

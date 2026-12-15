@@ -61,7 +61,6 @@ def test_validate_camera_stream_url_blocks_loopback_and_enforces_host_port_allow
         validate_camera_stream_url(
             "http://localhost:8081/frame.jpg", allowed_internal_hosts=[]
         )
-    # host:port entry allows ONLY port 8081 and blocks port 8000
     assert (
         validate_camera_stream_url(
             "http://127.0.0.1:8081/frame.jpg",
@@ -168,8 +167,8 @@ async def test_fetch_camera_frame_aborts_stream_early_on_oversized_response(tmp_
     class InfiniteLikeStream(httpx.AsyncByteStream):
         async def __aiter__(self):
             nonlocal chunks_yielded
-            chunk = b"x" * (1024 * 1024)  # 1 MiB
-            for _ in range(100):  # 100 MiB total if not aborted early
+            chunk = b"x" * (1024 * 1024)
+            for _ in range(100):
                 chunks_yielded += 1
                 yield chunk
 
@@ -184,7 +183,6 @@ async def test_fetch_camera_frame_aborts_stream_early_on_oversized_response(tmp_
 
     assert ok is False
     assert not target_path.exists()
-    # Must stop right at the 16th MiB chunk, well before reading all 100 MiB
     assert chunks_yielded <= 17
 
 

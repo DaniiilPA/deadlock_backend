@@ -47,8 +47,6 @@ def test_cosine_similarity_safe_handles_empty_zero_and_mismatched_lengths():
 
 
 def test_two_stationary_excavators_of_same_class_are_both_detected_as_idle():
-    """Regression: previously comparing against all detections of the same class
-    made >=2 stationary machines 400px apart falsely look active."""
     frames = [
         [
             _det(0, "excavator", [100, 100, 200, 200]),
@@ -74,11 +72,10 @@ def test_two_stationary_excavators_of_same_class_are_both_detected_as_idle():
 
 
 def test_idle_pixel_threshold_is_actually_used():
-    """Regression: cfg.idle_pixel_threshold was previously ignored in analytics.py."""
     frames = [
         [_det(0, "excavator", [100, 100, 200, 200])],
         [_det(0, "excavator", [106, 100, 206, 200])],
-        [_det(0, "excavator", [112, 100, 212, 200])],  # moved 12px total
+        [_det(0, "excavator", [112, 100, 212, 200])],
     ]
 
     idle_res = analyze_camera_motion(frames, idle_pixel_threshold=20.0)
@@ -179,8 +176,8 @@ def test_analyze_project_window_maps_ml_classes_and_pairs_trucks_with_active_exc
             camera_id="cam-1",
             captured_at=now,
             detections=[
-                _det(0, "digger", [145, 100, 245, 200]),  # moving excavator
-                _det(1, "flatbed_truck", [351, 100, 451, 200]),  # stationary truck next to active excavator
+                _det(0, "digger", [145, 100, 245, 200]),
+                _det(1, "flatbed_truck", [351, 100, 451, 200]),
             ],
             embeddings=[_emb(0, [1.0, 0.0]), _emb(1, [0.0, 1.0])],
         ),
@@ -210,8 +207,6 @@ def test_analyze_project_window_maps_ml_classes_and_pairs_trucks_with_active_exc
 def test_analyze_project_window_triggers_all_violation_types_accurately():
     now = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
     pid, sid = uuid.uuid4(), uuid.uuid4()
-    # Active critical-path stage during working hours: missing bulldozer (RED deficit),
-    # 1 moving unauthorized concrete_mixer (mismatch), 4 stationary road_rollers (idle + surplus).
     frames = [
         FrameSnapshot(
             frame_id=uuid.uuid4(),
@@ -230,7 +225,7 @@ def test_analyze_project_window_triggers_all_violation_types_accurately():
             camera_id="cam-1",
             captured_at=now,
             detections=[
-                _det(0, "concrete_mixer", [60, 10, 140, 90]),  # moved 50px -> active
+                _det(0, "concrete_mixer", [60, 10, 140, 90]),
                 _det(1, "road_roller", [201, 10, 281, 90]),
                 _det(2, "road_roller", [351, 10, 431, 90]),
                 _det(3, "road_roller", [501, 10, 581, 90]),
@@ -326,12 +321,10 @@ def test_analyze_project_window_reconciles_two_cameras_seeing_same_excavator():
 
 
 def test_fast_moving_vehicle_beyond_assoc_radius_is_not_double_counted():
-    """Regression: a single vehicle moving faster than max_assoc_dist on 1 camera
-    must count as 1 active vehicle, never 2."""
     now = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
     frames = [
         [_det(0, "dump_truck", [10, 10, 70, 70])],
-        [_det(0, "dump_truck", [410, 10, 470, 70])],  # moved 400px (> max_assoc_dist=120px)
+        [_det(0, "dump_truck", [410, 10, 470, 70])],
     ]
 
     motion = analyze_camera_motion(frames, idle_pixel_threshold=15.0)
@@ -359,8 +352,6 @@ def test_fast_moving_vehicle_beyond_assoc_radius_is_not_double_counted():
 
 
 def test_departed_vehicle_produces_zero_phantom_activity():
-    """Regression: a vehicle present only in frame[0] that already left the site
-    must not produce phantom active counts or false WORK_OFF_SCHEDULE alerts."""
     now = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
     frames = [
         [_det(0, "excavator", [100, 100, 200, 200])],
@@ -394,8 +385,6 @@ def test_departed_vehicle_produces_zero_phantom_activity():
 
 
 def test_cross_camera_reid_matches_at_most_one_detection_per_foreign_camera():
-    """Regression: 2 similar-looking excavators on cam-2 must NOT both collapse
-    into 1 excavator on cam-1."""
     now = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
     identical_vec = [1.0, 0.0, 0.0]
 
@@ -454,8 +443,6 @@ def test_nan_and_inf_in_embeddings_and_bboxes_are_handled_safely():
 
 def test_yellow_to_red_timeout_hours_overrides_all_yellow_violations():
     now = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
-    # 1 stationary excavator (idle), 1 unauthorized crane (mismatch), 4 dump_trucks when 1 required (surplus),
-    # 0 bulldozers when 1 required (non-critical deficit)
     dets = [
         _det(0, "excavator", [10, 10, 80, 80]),
         _det(1, "tower_crane", [100, 10, 170, 80]),
@@ -490,7 +477,6 @@ def test_yellow_to_red_timeout_hours_overrides_all_yellow_violations():
     for vtype in ("EQUIPMENT_DEFICIT", "EQUIPMENT_IDLE", "EQUIPMENT_MISMATCH"):
         assert by_type[vtype].severity == "YELLOW"
         assert by_type[vtype].escalation_hours == 9
-    # Per ТЗ, EQUIPMENT_SURPLUS is "forever yellow" (never escalates to RED)
     assert by_type["EQUIPMENT_SURPLUS"].severity == "YELLOW"
     assert by_type["EQUIPMENT_SURPLUS"].escalation_hours is None
 
@@ -538,15 +524,12 @@ def test_planned_stage_never_fires_deficit_and_fires_work_off_schedule_only_when
 
 
 def test_night_work_hours_fires_red_work_off_schedule_and_suppresses_deficit_and_idle():
-    # 21:00 UTC == 00:00 Europe/Moscow (night, outside 07:00-22:00)
-    night_now = datetime(2026, 6, 1, 21, 0, tzinfo=timezone.utc)
+    night_now = datetime(2026, 6, 1, 21, 0, tzinfo=timezone.utc)  # 00:00 Europe/Moscow
     assert is_night_work_hours(night_now, site_timezone="Europe/Moscow", work_day_start_hour=7, work_day_end_hour=22) is True
-    # 24/7 mode (start == end) is never night
     assert is_night_work_hours(night_now, site_timezone="Europe/Moscow", work_day_start_hour=0, work_day_end_hour=0) is False
 
     pid, sid = uuid.uuid4(), uuid.uuid4()
 
-    # Empty / stationary site at night -> NORMAL (no false RED deficit or YELLOW idle!)
     quiet_frames = [
         FrameSnapshot(uuid.uuid4(), "cam-1", night_now - timedelta(seconds=40), [_det(0, "excavator", [10, 10, 90, 90])]),
         FrameSnapshot(uuid.uuid4(), "cam-1", night_now, [_det(0, "excavator", [11, 10, 91, 90])]),
@@ -570,7 +553,6 @@ def test_night_work_hours_fires_red_work_off_schedule_and_suppresses_deficit_and
     assert quiet_res.compliance_status == "NORMAL"
     assert quiet_res.candidate_violations == []
 
-    # Active equipment at night -> RED WORK_OFF_SCHEDULE (reason=NIGHT_HOURS)
     noisy_frames = [
         FrameSnapshot(uuid.uuid4(), "cam-1", night_now - timedelta(seconds=10), [_det(0, "excavator", [10, 10, 90, 90])]),
         FrameSnapshot(uuid.uuid4(), "cam-1", night_now, [_det(0, "excavator", [90, 10, 170, 90])]),
@@ -613,7 +595,6 @@ def test_min_idle_duration_sec_and_offending_camera_frame_attribution():
     cam1_frame_2 = uuid.uuid4()
     cam2_frame_2 = uuid.uuid4()
 
-    # cam-1 sees stationary excavator + unauthorized crane over 15s; cam-2 is empty 1s later
     frames = [
         FrameSnapshot(
             uuid.uuid4(),
@@ -631,7 +612,6 @@ def test_min_idle_duration_sec_and_offending_camera_frame_attribution():
         FrameSnapshot(cam2_frame_2, "cam-2", now, []),
     ]
 
-    # With min_idle_duration_sec=30 and no persisted duration -> 15s < 30s -> NO EQUIPMENT_IDLE yet
     short_res = analyze_project_window(
         project_id=pid,
         schedule_id=sid,
@@ -646,10 +626,8 @@ def test_min_idle_duration_sec_and_offending_camera_frame_attribution():
     )
     short_by_type = {v.trigger_type: v for v in short_res.candidate_violations}
     assert "EQUIPMENT_IDLE" not in short_by_type
-    # Mismatch frame must point to cam-1 (where tower_crane actually is), NOT cam-2 empty frame!
     assert short_by_type["EQUIPMENT_MISMATCH"].trigger_frame_id == cam1_frame_2
 
-    # With persisted idle duration 35s >= 30s -> EQUIPMENT_IDLE triggers and points to cam-1!
     long_res = analyze_project_window(
         project_id=pid,
         schedule_id=sid,
@@ -669,8 +647,6 @@ def test_min_idle_duration_sec_and_offending_camera_frame_attribution():
 
 
 def test_stationary_crane_and_concrete_pump_at_night_do_not_trigger_work_off_schedule():
-    """Regression: static equipment standing motionless at night or on PLANNED stages
-    must NOT trigger false RED WORK_OFF_SCHEDULE alerts; moving cranes must."""
     night_now = datetime(2026, 6, 1, 21, 0, tzinfo=timezone.utc)  # 00:00 Europe/Moscow
     pid, sid = uuid.uuid4(), uuid.uuid4()
 
@@ -708,7 +684,6 @@ def test_stationary_crane_and_concrete_pump_at_night_do_not_trigger_work_off_sch
     assert night_res.compliance_status == "NORMAL"
     assert night_res.candidate_violations == []
 
-    # Same stationary tower_crane on PLANNED stage during daytime -> also NORMAL
     day_now = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
     planned_frames = [
         FrameSnapshot(uuid.uuid4(), "cam-1", day_now - timedelta(seconds=10), [_det(0, "tower_crane", [100, 50, 260, 400])]),
@@ -728,7 +703,6 @@ def test_stationary_crane_and_concrete_pump_at_night_do_not_trigger_work_off_sch
     assert planned_res.compliance_status == "NORMAL"
     assert planned_res.candidate_violations == []
 
-    # Moving mobile_crane at night -> RED WORK_OFF_SCHEDULE
     moving_crane_frames = [
         FrameSnapshot(uuid.uuid4(), "cam-1", night_now - timedelta(seconds=10), [_det(0, "mobile_crane", [100, 100, 220, 220])]),
         FrameSnapshot(uuid.uuid4(), "cam-1", night_now, [_det(0, "mobile_crane", [180, 100, 300, 220])]),

@@ -15,11 +15,9 @@ def _det(idx: int, cls: str, bbox: list[int], conf: float = 0.9) -> dict:
 
 
 def test_analyze_camera_motion_tracks_objects_missed_on_frame_zero_as_stationary():
-    """Regression: YOLO missing frame 0 must NOT classify a stationary vehicle or crane
-    on frames 1..5 as moving (which previously fired false night RED WORK_OFF_SCHEDULE)."""
     night_now = datetime(2026, 6, 1, 21, 0, tzinfo=timezone.utc)  # 00:00 MSK
     frames = [
-        [],  # YOLO flicker/miss on frame 0
+        [],
         [_det(0, "excavator", [100, 100, 200, 200]), _det(1, "tower_crane", [300, 50, 420, 350])],
         [_det(0, "excavator", [101, 100, 201, 200]), _det(1, "tower_crane", [300, 51, 420, 351])],
         [_det(0, "excavator", [100, 101, 200, 201]), _det(1, "tower_crane", [301, 50, 421, 350])],
@@ -51,7 +49,6 @@ def test_analyze_camera_motion_tracks_objects_missed_on_frame_zero_as_stationary
 
 
 def test_single_frame_static_equipment_flicker_on_last_frame_never_counts_as_moving():
-    """Regression: a crane/concrete_pump detected only on the final frame must NOT count as moving."""
     frames = [
         [],
         [],
@@ -72,20 +69,16 @@ def test_single_frame_static_equipment_flicker_on_last_frame_never_counts_as_mov
 
 
 def test_offline_camera_single_stale_frame_does_not_inject_ghost_equipment():
-    """Regression: 1 pinned stale frame from an offline camera must NOT enter
-    deduplicate_equipment_across_cameras and mask real EQUIPMENT_DEFICIT."""
     now = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
     cam1_f1 = uuid.uuid4()
     cam1_f2 = uuid.uuid4()
     frames = [
-        # Offline cam-2 has only 1 old pinned frame showing an excavator
         FrameSnapshot(
             uuid.uuid4(),
             "cam-2",
             now - timedelta(minutes=20),
             [_det(0, "excavator", [100, 100, 200, 200])],
         ),
-        # Online cam-1 has 2 empty fresh frames -> site actually has 0 excavators!
         FrameSnapshot(cam1_f1, "cam-1", now - timedelta(seconds=10), []),
         FrameSnapshot(cam1_f2, "cam-1", now, []),
     ]
@@ -108,13 +101,10 @@ def test_offline_camera_single_stale_frame_does_not_inject_ghost_equipment():
 
 
 def test_forever_yellow_rules_for_surplus_and_auxiliary_only_idle():
-    """Per ТЗ: EQUIPMENT_SURPLUS and idle of ONLY auxiliary (allowed_equipment, non-required)
-    machines must be forever-yellow (escalation_hours=None), while required idle escalates."""
     now = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
     pid, sid = uuid.uuid4(), uuid.uuid4()
 
-    # Case 1: Active required excavator (4 units -> surplus) + idle auxiliary bulldozer (allowed only)
-    # Note: we use bulldozer (not truck/dump_truck which pairs with active excavator).
+    # Use bulldozer rather than truck/dump_truck which pair with an active excavator
     frames_aux_idle = [
         FrameSnapshot(
             uuid.uuid4(),
@@ -137,7 +127,7 @@ def test_forever_yellow_rules_for_surplus_and_auxiliary_only_idle():
                 _det(1, "excavator", [140, 10, 210, 80]),
                 _det(2, "excavator", [240, 10, 310, 80]),
                 _det(3, "excavator", [340, 10, 410, 80]),
-                _det(4, "bulldozer", [421, 10, 491, 80]),  # stationary auxiliary
+                _det(4, "bulldozer", [421, 10, 491, 80]),
             ],
         ),
     ]
@@ -163,7 +153,6 @@ def test_forever_yellow_rules_for_surplus_and_auxiliary_only_idle():
     assert by_type["EQUIPMENT_SURPLUS"].severity == "YELLOW"
     assert by_type["EQUIPMENT_SURPLUS"].escalation_hours is None
 
-    # Case 2: Stationary REQUIRED excavator -> EQUIPMENT_IDLE DOES escalate in 12h
     frames_req_idle = [
         FrameSnapshot(
             uuid.uuid4(),
@@ -220,7 +209,6 @@ def test_red_idle_always_beats_yellow_deficit_in_aggregate_summary_and_clears_es
     assert summary["trigger_type"] == "EQUIPMENT_IDLE"
     assert summary["frame_id"] == "f-red-idle"
 
-    # Reconciling escalatable YELLOW idle -> forever-yellow (escalate_at=None) clears escalate_at
     merged = reconcile_violations(
         [
             {
@@ -254,19 +242,15 @@ def test_calculate_project_progress_uses_min_start_and_max_end():
         status: str
 
     t0 = datetime(2026, 6, 1, tzinfo=timezone.utc)
-    # Intentionally non-monotonic order: stage 1 starts later and ends later than stage 2
     schedules = [
         _Stage(t0 + timedelta(days=5), t0 + timedelta(days=20), "PLANNED"),
         _Stage(t0, t0 + timedelta(days=10), "COMPLETED"),
     ]
-    # Calendar span is min=t0 .. max=t0+20d (20 days). At t0+10d -> elapsed = 50.0%
     _phys, elapsed = calculate_project_progress(schedules, t0 + timedelta(days=10))
     assert elapsed == 50.0
 
 
 def test_late_arriving_idle_track_measures_duration_from_origin_step_not_frame_zero():
-    """Regression: a vehicle appearing only on the last 2 frames (4s span) of a 10-frame (36s)
-    window must NOT inherit frame[0]'s timestamp and trigger false EQUIPMENT_IDLE."""
     now = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
     frame_times = [now - timedelta(seconds=36 - i * 4) for i in range(10)]
     snapshots = [

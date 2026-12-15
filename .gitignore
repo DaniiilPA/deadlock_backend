@@ -10,7 +10,7 @@ env/
 .env/
 ENV/
 
-# Environment Variables (Секреты, ключи, пароли БД)
+# Environment variables
 .env
 .env.*
 !.env.example
@@ -38,7 +38,7 @@ storage/uploads/*
 htmlcov/
 coverage.xml
 
-# ML Model Weights (Файлы весов больше 100MB GitHub не пропустит)
+# ML model weights
 app/ml/weights/*
 !app/ml/weights/.gitkeep
 *.pt
@@ -56,7 +56,7 @@ celerybeat.pid
 .DS_Store
 Thumbs.db
 
-#images
+# Images
 *.jpg
 *.jpeg
 *.png

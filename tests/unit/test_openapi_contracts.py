@@ -1,7 +1,6 @@
 from app.main import create_app
 
 LIVE_FRONTEND_ENDPOINTS: set[tuple[str, str]] = {
-    # Auth (7)
     ("post", "/api/v1/auth/register"),
     ("post", "/api/v1/auth/login"),
     ("post", "/api/v1/auth/refresh"),
@@ -9,17 +8,14 @@ LIVE_FRONTEND_ENDPOINTS: set[tuple[str, str]] = {
     ("post", "/api/v1/auth/logout"),
     ("patch", "/api/v1/auth/users/roles"),
     ("get", "/api/v1/auth/users"),
-    # Projects (6)
     ("post", "/api/v1/projects"),
     ("get", "/api/v1/projects"),
     ("get", "/api/v1/projects/{project_id}"),
     ("get", "/api/v1/projects/{project_id}/assignments"),
     ("post", "/api/v1/projects/{project_id}/assignments"),
     ("delete", "/api/v1/projects/{project_id}/assignments/{assignment_id}"),
-    # Dictionaries (2)
     ("get", "/api/v1/dictionaries/project-types"),
     ("get", "/api/v1/dictionaries/equipment-types"),
-    # Schedules (7)
     ("post", "/api/v1/projects/{project_id}/schedules/apply-template"),
     ("get", "/api/v1/projects/{project_id}/schedules"),
     ("put", "/api/v1/projects/{project_id}/schedules/bulk-sync"),
@@ -27,21 +23,17 @@ LIVE_FRONTEND_ENDPOINTS: set[tuple[str, str]] = {
     ("post", "/api/v1/projects/{project_id}/schedules/{schedule_id}/start"),
     ("post", "/api/v1/projects/{project_id}/schedules/{schedule_id}/complete-early"),
     ("post", "/api/v1/projects/{project_id}/schedules/cascade-shift"),
-    # Alerts (3)
     ("get", "/api/v1/alerts"),
     ("get", "/api/v1/alerts/active"),
     ("post", "/api/v1/alerts/{alert_id}/resolve"),
-    # Special statuses (3)
     ("get", "/api/v1/special-statuses/projects/{project_id}/current"),
     ("post", "/api/v1/special-statuses/windows/{window_id}/close"),
     ("post", "/api/v1/special-statuses/windows/{window_id}/orange-report"),
-    # Monitoring (5)
     ("get", "/api/v1/projects/{project_id}/cameras"),
     ("post", "/api/v1/projects/{project_id}/cameras"),
     ("patch", "/api/v1/cameras/{camera_id}"),
     ("delete", "/api/v1/cameras/{camera_id}"),
     ("get", "/api/v1/projects/{project_id}/cameras/snapshots"),
-    # Analytics (1)
     ("get", "/api/v1/projects/{project_id}/live-summary"),
 }
 
@@ -65,7 +57,6 @@ INFRA_ENDPOINTS: set[tuple[str, str]] = {
 }
 
 REMOVED_LEGACY_ENDPOINTS: set[tuple[str, str]] = {
-    # 7 worker legacy endpoints
     ("post", "/api/v1/alerts/trigger"),
     ("post", "/api/v1/alerts/check-escalations"),
     ("post", "/api/v1/cameras/{camera_id}/frames/upload"),
@@ -73,7 +64,6 @@ REMOVED_LEGACY_ENDPOINTS: set[tuple[str, str]] = {
     ("patch", "/api/v1/frames/{frame_id}/detection"),
     ("post", "/api/v1/monitoring/interval-analytics"),
     ("get", "/api/v1/projects/{project_id}/schedules/current-requirements"),
-    # 3 redundant/broken product endpoints
     ("get", "/api/v1/projects/{project_id}/frames"),
     ("patch", "/api/v1/frames/{frame_id}/evidence"),
     ("get", "/api/v1/dictionaries/stage-templates"),

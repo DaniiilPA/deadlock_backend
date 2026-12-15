@@ -23,7 +23,6 @@ def test_violation_priority_ordering_and_red_boost():
     assert violation_priority({"type": "UNKNOWN_TYPE", "severity": "YELLOW"}) == 0
     assert violation_priority({}) == 0
     assert TRIGGER_PRIORITY["WORK_OFF_SCHEDULE"] > TRIGGER_PRIORITY["EQUIPMENT_DEFICIT"]
-    # Any RED violation must outrank any YELLOW violation regardless of base trigger type
     assert violation_priority({"type": "EQUIPMENT_IDLE", "severity": "RED"}) > violation_priority(
         {"type": "EQUIPMENT_DEFICIT", "severity": "YELLOW"}
     )
@@ -74,7 +73,6 @@ def test_reconcile_violations_preserves_timestamps_and_sticky_red():
     assert deficit["severity"] == "RED"
     assert deficit["created_at"] == "2026-01-01T08:00:00+00:00"
     assert deficit["yellow_escalated_at"] == "2026-01-01T10:00:00+00:00"
-    # Original evidence frame is preserved so repeated 6s ticks don't pin every frame to disk
     assert deficit["frame_id"] == "frame-old"
 
     assert idle["severity"] == "YELLOW"
@@ -169,7 +167,6 @@ def test_reconcile_violations_preserves_unresolved_red_when_absent_from_new():
 
     merged = reconcile_violations(old, new)
     types = {v["type"] for v in merged}
-    # Old YELLOW idle disappears, new YELLOW surplus is added, unresolved RED deficit stays!
     assert types == {"EQUIPMENT_SURPLUS", "EQUIPMENT_DEFICIT"}
     summary = aggregate_summary(merged)
     assert summary["severity"] == "RED"

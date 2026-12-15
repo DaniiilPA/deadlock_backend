@@ -49,7 +49,6 @@ async def test_alert_escalation_preserves_red_and_false_alarm_resets_green(
 
     service = AlertService(db_session)
 
-    # 1. Create a YELLOW alert with immediate escalation deadline (0 hours)
     alert = await service.sync_violations(
         project.id,
         [
@@ -66,7 +65,6 @@ async def test_alert_escalation_preserves_red_and_false_alarm_resets_green(
     assert alert.severity == "YELLOW"
     original_escalate_at = alert.escalate_at
 
-    # Repeated sync_violations for the same YELLOW violation must NOT push escalate_at forward
     resynced = await service.sync_violations(
         project.id,
         [
@@ -82,7 +80,6 @@ async def test_alert_escalation_preserves_red_and_false_alarm_resets_green(
     assert resynced is not None
     assert resynced.escalate_at == original_escalate_at
 
-    # 2. Escalate expired YELLOW -> RED (must persist RED inside JSONB details in PostgreSQL!)
     escalated = await service.check_and_escalate_alerts()
     assert alert.id in escalated
     await db_session.refresh(alert)
@@ -95,7 +92,6 @@ async def test_alert_escalation_preserves_red_and_false_alarm_resets_green(
     assert persisted_deficit["severity"] == "RED"
     assert persisted_deficit["escalate_at"] is None
 
-    # 3. Next interval reports ONLY a different YELLOW violation -> RED must NOT downgrade!
     updated = await service.sync_violations(
         project.id,
         [
@@ -114,7 +110,6 @@ async def test_alert_escalation_preserves_red_and_false_alarm_resets_green(
     await db_session.refresh(project)
     assert project.current_alert_level == "RED"
 
-    # 3b. Empty sync_violations clears vanished YELLOW violation & escalate_at, keeping unresolved RED
     cleaned = await service.sync_violations(project.id, [])
     assert cleaned is not None
     await db_session.refresh(cleaned)
@@ -122,7 +117,6 @@ async def test_alert_escalation_preserves_red_and_false_alarm_resets_green(
     assert cleaned.escalate_at is None
     assert [v["type"] for v in cleaned.details["violations"]] == ["EQUIPMENT_DEFICIT"]
 
-    # 4. Engineer resolves as FALSE_ALARM -> project resets to GREEN
     eng_headers = auth_headers_for(engineer)
     resolved = await client.post(
         f"/api/v1/alerts/{alert.id}/resolve",
@@ -135,7 +129,6 @@ async def test_alert_escalation_preserves_red_and_false_alarm_resets_green(
     await db_session.refresh(project)
     assert project.current_alert_level == "GREEN"
 
-    # 5. Double resolve is rejected with 400
     double_resolve = await client.post(
         f"/api/v1/alerts/{alert.id}/resolve",
         json={"action_taken": "FALSE_ALARM", "engineer_comment": "Повтор"},
@@ -168,7 +161,6 @@ async def test_orange_status_window_duplicate_report_returns_409_and_close(
 
     eng_headers = auth_headers_for(engineer)
 
-    # Resolving to ORANGE_STATUS without target_deadline fails with 400 and leaves alert OPEN
     missing_deadline = await client.post(
         f"/api/v1/alerts/{alert.id}/resolve",
         json={"action_taken": "ORANGE_STATUS", "engineer_comment": "Штрафной коридор"},
@@ -178,7 +170,6 @@ async def test_orange_status_window_duplicate_report_returns_409_and_close(
     await db_session.refresh(alert)
     assert alert.status == "OPEN"
 
-    # Resolve to ORANGE_STATUS with target_deadline
     deadline = datetime.now(timezone.utc) + timedelta(hours=24)
     res = await client.post(
         f"/api/v1/alerts/{alert.id}/resolve",
@@ -191,7 +182,6 @@ async def test_orange_status_window_duplicate_report_returns_409_and_close(
     )
     assert res.status_code == 200
 
-    # Current special status returns the active ORANGE window
     current_ss = await client.get(
         f"/api/v1/special-statuses/projects/{project.id}/current",
         headers=eng_headers,
@@ -200,7 +190,6 @@ async def test_orange_status_window_duplicate_report_returns_409_and_close(
     window_id = current_ss.json()["id"]
     assert current_ss.json()["type"] == "ORANGE"
 
-    # First orange report succeeds
     report_payload = {
         "is_plan_caught_up": False,
         "time_lost_hours": "4.5",
@@ -214,7 +203,6 @@ async def test_orange_status_window_duplicate_report_returns_409_and_close(
     )
     assert first_report.status_code == 200
 
-    # Duplicate orange report on the same window returns 409 (NOT 500 IntegrityError!)
     dup_report = await client.post(
         f"/api/v1/special-statuses/windows/{window_id}/orange-report",
         json=report_payload,
@@ -223,7 +211,6 @@ async def test_orange_status_window_duplicate_report_returns_409_and_close(
     assert dup_report.status_code == 409
     assert dup_report.json()["error"]["code"] == "ORANGE_REPORT_ALREADY_EXISTS"
 
-    # Close special status window
     closed = await client.post(
         f"/api/v1/special-statuses/windows/{window_id}/close",
         json={"close_comment": "Инцидент исчерпан"},
@@ -285,13 +272,12 @@ async def test_alert_repo_for_update_refreshes_stale_identity_map(
 
     repo = AlertRepository(db_session)
     project_repo = ProjectRepository(db_session)
-    # Pre-load both objects into session.identity_map (simulating initial read before lock)
     cached_alert = await repo.get_alert_by_id(alert.id)
     cached_project = await project_repo.get_by_id(project.id)
     assert cached_alert is not None and cached_alert.status == "OPEN"
     assert cached_project is not None and cached_project.current_alert_level == "RED"
 
-    # Mutate both rows directly via SQL (bypassing ORM identity_map, simulating concurrent commit)
+    # Bypass ORM identity_map to simulate a concurrent commit
     await db_session.execute(
         text("UPDATE alerts SET status = 'RESOLVED' WHERE id = :aid"),
         {"aid": alert.id},
@@ -301,7 +287,6 @@ async def test_alert_repo_for_update_refreshes_stale_identity_map(
         {"pid": project.id},
     )
 
-    # for_update=True must use populate_existing=True and overwrite stale identity_map attributes
     reloaded_project = await project_repo.get_by_id(project.id, for_update=True)
     reloaded_alert = await repo.get_alert_by_id(alert.id, for_update=True)
     assert reloaded_project is not None and reloaded_project.current_alert_level == "GREEN"
@@ -336,12 +321,10 @@ async def test_sync_violations_commit_false_defers_commit_and_accepts_violation_
         assert alert.id is not None
         assert commit_spy.await_count == 0
 
-    # Rollback must undo uncommitted alert + project level mutation atomically
     await db_session.rollback()
     await db_session.refresh(project)
     assert project.current_alert_level == "GREEN"
 
-    # Re-run and explicitly commit
     alert2 = await service.sync_violations(project.id, [candidate], commit=False)
     assert alert2 is not None
     await db_session.commit()

@@ -108,7 +108,6 @@ async def test_inactive_camera_ignored_and_dead_camera_does_not_fire_false_idle(
     tracker = IdleDurationTracker()
     cfg = WorkerRuntimeConfig(window_frames_count=10, min_idle_duration_sec=30)
 
-    # Add 2 fresh frames ONLY to the INACTIVE camera -> must be ignored (processed == 0)
     for sec in (20, 10):
         await monitoring.record_frame_analysis(
             camera_id=cam_inactive.id,
@@ -123,7 +122,6 @@ async def test_inactive_camera_ignored_and_dead_camera_does_not_fire_false_idle(
 
     assert await run_analytics_once(db_session, cfg, now=day_now, idle_tracker=tracker) == 0
 
-    # Add 2 stationary excavator frames (10s span < 30s min_idle_duration_sec) to ACTIVE camera
     for sec in (20, 10):
         await monitoring.record_frame_analysis(
             camera_id=cam_active.id,
@@ -144,8 +142,6 @@ async def test_inactive_camera_ignored_and_dead_camera_does_not_fire_false_idle(
         is None
     )
 
-    # Now camera DIES (no new frames arrive), wall clock advances +60s (> 30s threshold):
-    # IdleDurationTracker uses frames[-1].captured_at (NOT wall-clock now), so NO false idle alert!
     later = day_now + timedelta(seconds=60)
     assert await run_analytics_once(db_session, cfg, now=later, idle_tracker=tracker) == 1
     assert (
@@ -155,7 +151,6 @@ async def test_inactive_camera_ignored_and_dead_camera_does_not_fire_false_idle(
         is None
     )
 
-    # When project transitions to COMPLETED, IdleDurationTracker must evict its keys on next tick
     assert any(pid == project.id for pid, _ in tracker._state)
     project.status = "COMPLETED"
     await db_session.commit()
@@ -183,7 +178,6 @@ async def test_special_status_suppresses_escalation_and_clears_background_alerts
     alert_svc = AlertService(db_session)
     eng_headers = auth_headers_for(engineer)
 
-    # 1. Trigger initial RED critical-path deficit -> verify top-level is_critical_path for UI badge
     initial_alert = await alert_svc.sync_violations(
         project.id,
         [
@@ -199,7 +193,6 @@ async def test_special_status_suppresses_escalation_and_clears_background_alerts
     assert initial_alert is not None
     assert initial_alert.details["violations"][0]["is_critical_path"] is True
 
-    # 2. Engineer puts project into PURPLE_STATUS
     await alert_svc.resolve_alert(
         initial_alert.id,
         engineer,
@@ -213,7 +206,6 @@ async def test_special_status_suppresses_escalation_and_clears_background_alerts
     assert project.current_special_status == "PURPLE"
     assert project.current_alert_level == "GREEN"
 
-    # 3. Worker keeps recording background violations during PURPLE (including a YELLOW with 0h escalation)
     bg_yellow = await alert_svc.sync_violations(
         project.id,
         [
@@ -230,14 +222,11 @@ async def test_special_status_suppresses_escalation_and_clears_background_alerts
     assert bg_yellow is not None
     assert bg_yellow.details["recorded_during_special_status"] == "PURPLE"
 
-    # Background YELLOW alert MUST NOT escalate to RED while PURPLE is active
     escalated = await alert_svc.check_and_escalate_alerts()
     assert bg_yellow.id not in escalated
     await db_session.refresh(bg_yellow)
     assert bg_yellow.severity == "YELLOW"
 
-    # Even if a background RED violation is recorded during PURPLE, closing via cascade_shift(BASE)
-    # resolves the background special-status alert so project stays GREEN (doesn't snap back to RED)
     bg_red = await alert_svc.sync_violations(
         project.id,
         [
@@ -272,7 +261,6 @@ async def test_special_status_suppresses_escalation_and_clears_background_alerts
     assert project.current_alert_level == "GREEN"
     assert bg_red.status == "RESOLVED"
 
-    # 4. Also verify manual POST /special-statuses/windows/{id}/close resolves background RED alert
     red2 = await alert_svc.sync_violations(
         project.id,
         [
@@ -330,7 +318,6 @@ async def test_special_status_suppresses_escalation_and_clears_background_alerts
     assert project.current_alert_level == "GREEN"
     assert bg_orange.status == "RESOLVED"
 
-    # 5. Also verify scheduler expiration (check_and_expire_special_statuses) resolves background alerts
     red3 = await alert_svc.sync_violations(
         project.id,
         [
@@ -411,7 +398,6 @@ async def test_single_frame_cam2_does_not_advance_idle_clock_and_row_number_keep
     tracker = IdleDurationTracker()
     cfg = WorkerRuntimeConfig(window_frames_count=5, min_idle_duration_sec=30)
 
-    # 1. cam1 has 2 stationary frames (10s span < 30s), then stops.
     for sec in (20, 10):
         await monitoring.record_frame_analysis(
             camera_id=cam1.id,
@@ -425,8 +411,6 @@ async def test_single_frame_cam2_does_not_advance_idle_clock_and_row_number_keep
     await db_session.commit()
     assert await run_analytics_once(db_session, cfg, now=day_now, idle_tracker=tracker) == 1
 
-    # 2. 60s later, cam2 sends ONLY 1 frame (not eligible for motion):
-    # MUST NOT advance latest_frame_ts or interval_end for stuck cam1 -> NO false EQUIPMENT_IDLE!
     later = day_now + timedelta(seconds=60)
     await monitoring.record_frame_analysis(
         camera_id=cam2.id,
@@ -446,8 +430,7 @@ async def test_single_frame_cam2_does_not_advance_idle_clock_and_row_number_keep
         is None
     )
 
-    # 3. ROW_NUMBER() per-camera fairness: cam1 produces 11 newer empty frames (window_frames_count=5 -> old LIMIT 10
-    # would completely evict cam2), while cam2 has 2 slightly earlier frames with a moving excavator -> must NOT starve!
+    # cam1 produces 11 newer empty frames while cam2 has 2 earlier frames with a moving excavator
     fair_now = later + timedelta(seconds=60)
     await monitoring.record_frame_analysis(
         camera_id=cam2.id,

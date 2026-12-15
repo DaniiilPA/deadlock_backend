@@ -26,7 +26,6 @@ async def test_project_crud_settings_and_team_assignments(client, db_session, ma
     admin_headers = auth_headers_for(admin)
     eng_headers = auth_headers_for(engineer)
 
-    # Non-admin cannot create project
     forbidden = await client.post(
         "/api/v1/projects",
         json={"name": "Blocked", "address": "Addr", "type_id": str(ptype.id)},
@@ -34,7 +33,6 @@ async def test_project_crud_settings_and_team_assignments(client, db_session, ma
     )
     assert forbidden.status_code == 403
 
-    # Admin creates project
     created = await client.post(
         "/api/v1/projects",
         json={"name": "School #1", "address": "Main St 1", "type_id": str(ptype.id)},
@@ -43,7 +41,6 @@ async def test_project_crud_settings_and_team_assignments(client, db_session, ma
     assert created.status_code == 201
     project_id = created.json()["id"]
 
-    # Update project passport
     updated = await client.patch(
         f"/api/v1/projects/{project_id}",
         json={"name": "School #1 Renovated"},
@@ -52,12 +49,10 @@ async def test_project_crud_settings_and_team_assignments(client, db_session, ma
     assert updated.status_code == 200
     assert updated.json()["name"] == "School #1 Renovated"
 
-    # Engineer without assignment cannot see project
     assert (
         await client.get(f"/api/v1/projects/{project_id}", headers=eng_headers)
     ).status_code == 403
 
-    # User without global engineer qualification cannot be assigned as engineer
     bad_qual = await client.post(
         f"/api/v1/projects/{project_id}/assignments",
         json={"user_id": str(plain_user.id), "role_in_project": "engineer"},
@@ -65,7 +60,6 @@ async def test_project_crud_settings_and_team_assignments(client, db_session, ma
     )
     assert bad_qual.status_code == 400
 
-    # Assign engineer by uppercase email (tests case-insensitive email lookup)
     assigned = await client.post(
         f"/api/v1/projects/{project_id}/assignments",
         json={"user_id": "ENG.TEAM@EXAMPLE.COM", "role_in_project": "engineer"},
@@ -74,7 +68,6 @@ async def test_project_crud_settings_and_team_assignments(client, db_session, ma
     assert assigned.status_code == 201
     assignment_id = assigned.json()["id"]
 
-    # Duplicate assignment is rejected
     dup_assign = await client.post(
         f"/api/v1/projects/{project_id}/assignments",
         json={"user_id": str(engineer.id), "role_in_project": "engineer"},
@@ -82,7 +75,6 @@ async def test_project_crud_settings_and_team_assignments(client, db_session, ma
     )
     assert dup_assign.status_code == 400
 
-    # Assigned engineer can now view project and update project settings
     assert (
         await client.get(f"/api/v1/projects/{project_id}", headers=eng_headers)
     ).status_code == 200
@@ -99,7 +91,6 @@ async def test_project_crud_settings_and_team_assignments(client, db_session, ma
     assert put_settings.status_code == 200
     assert put_settings.json()["yellow_to_red_timeout_hours"] == 24
 
-    # Remove assignment revokes access
     removed = await client.delete(
         f"/api/v1/projects/{project_id}/assignments/{assignment_id}",
         headers=admin_headers,
@@ -135,8 +126,6 @@ async def test_registry_progress_matches_live_summary_with_multiple_active_stage
     await db_session.flush()
 
     now = datetime.now(timezone.utc)
-    # 1 completed stage (10 days) + 2 simultaneous IN_PROGRESS/DELAYED stages (10 days each, started 20 days ago)
-    # Only the FIRST active stage should contribute (capped at 95% = 9.5 days), so earned = 19.5 / 30 = 65.0%
     stages = [
         ProjectSchedule(
             project_id=proj.id,
@@ -260,7 +249,6 @@ async def test_seed_session_is_idempotent_and_preserves_template_uuids(db_sessio
     assert dump_truck is not None and "truck" not in dump_truck.ml_class_names
     assert truck is not None and "truck" in truck.ml_class_names
 
-    # Re-run seed_session: UUIDs of all StageTemplates must remain identical
     await seed_session(db_session)
     second_templates = {
         (t.type_id, t.sequence_order): t.id

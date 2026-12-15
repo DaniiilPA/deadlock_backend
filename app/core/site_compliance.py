@@ -263,7 +263,7 @@ def _evaluate_active_stage_violations(
         if cfg.yellow_to_red_timeout_hours is not None
         else cfg.mismatch_escalation_hours
     )
-    # Per ТЗ, EQUIPMENT_SURPLUS is "forever yellow" (never auto-escalates to RED)
+    # EQUIPMENT_SURPLUS stays yellow and never auto-escalates to RED
     effective_surplus_hours: int | None = None
 
     violations: list[ViolationCandidate] = []
@@ -319,7 +319,7 @@ def _evaluate_active_stage_violations(
             f"{cls_name} ({cnt} шт.)"
             for cls_name, cnt in sorted(alertable_idle_by_class.items())
         )
-        # Per ТЗ, idle of ONLY auxiliary (allowed_equipment, non-required) machines is "forever yellow"
+        # Idle of auxiliary-only (non-required) machines stays yellow and never auto-escalates
         has_required_idle = any(cls_name in req_map for cls_name in alertable_idle_by_class)
         idle_escalation = effective_idle_hours if has_required_idle else None
         violations.append(

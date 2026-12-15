@@ -79,7 +79,6 @@ class Project(Base):
         onupdate=func.now(),
     )
 
-    # Relationships
     project_type: Mapped["ProjectType"] = relationship(back_populates="projects")
     creator: Mapped["User"] = relationship()
     system_setting: Mapped["SystemSetting | None"] = relationship(

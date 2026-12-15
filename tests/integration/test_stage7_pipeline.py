@@ -114,7 +114,6 @@ async def test_alert_evidence_frames_marked_saved_and_survive_transient_cleanup(
     monitoring = MonitoringService(db_session)
     await monitoring.update_worker_config(WorkerRuntimeConfig(frame_retention_minutes=5))
 
-    # Two empty frames -> triggers RED EQUIPMENT_DEFICIT with f2 as trigger_frame_id
     frame1 = await monitoring.record_frame_analysis(
         camera_id=cam.id,
         project_id=project.id,
@@ -147,13 +146,11 @@ async def test_alert_evidence_frames_marked_saved_and_survive_transient_cleanup(
     assert alert is not None
     assert alert.trigger_frame_id == frame2.id
 
-    # frame2 must now be marked is_saved_for_report=True, while frame1 stays False
     await db_session.refresh(frame1)
     await db_session.refresh(frame2)
     assert frame2.is_saved_for_report is True
     assert frame1.is_saved_for_report is False
 
-    # 30 minutes later, transient cleanup deletes frame1 (5m retention), but preserves frame2 (7d retention)
     stats = await monitoring.cleanup_frames_by_policy(now=day_now + timedelta(minutes=30))
     assert stats["transient_records_deleted"] == 1
     assert stats["report_records_deleted"] == 0
@@ -200,7 +197,6 @@ async def test_resolve_alert_validates_evidence_frame_ownership_and_marks_saved(
 
     headers = auth_headers_for(admin)
 
-    # Supplying another project's frame ID must be rejected with 400
     bad = await client.post(
         f"/api/v1/alerts/{alert_a.id}/resolve",
         json={
@@ -212,7 +208,6 @@ async def test_resolve_alert_validates_evidence_frame_ownership_and_marks_saved(
     )
     assert bad.status_code == 400
 
-    # Supplying project A's own frame succeeds and flips is_saved_for_report -> True
     ok = await client.post(
         f"/api/v1/alerts/{alert_a.id}/resolve",
         json={
@@ -267,8 +262,7 @@ async def test_night_work_hours_fires_red_work_off_schedule_through_analytics(
     db_session, make_user
 ):
     admin = await make_user(roles=["admin"])
-    # 21:00 UTC == 00:00 Europe/Moscow (night inside 22:00-07:00 restricted hours)
-    night_now = datetime.now(timezone.utc).replace(hour=21, minute=0, second=0, microsecond=0)
+    night_now = datetime.now(timezone.utc).replace(hour=21, minute=0, second=0, microsecond=0)  # 00:00 MSK
     project, _stage, cam = await _seed_active_site(db_session, admin.id, now=night_now)
 
     db_session.add(
@@ -324,7 +318,6 @@ async def test_flexible_idle_duration_tracks_across_ticks_for_prod_and_demo(
     monitoring = MonitoringService(db_session)
     tracker = IdleDurationTracker()
 
-    # Production config: 180s (3 min) continuous idle required across ticks
     prod_cfg = WorkerRuntimeConfig(
         analytics_interval_sec=60,
         window_frames_count=10,
@@ -344,14 +337,12 @@ async def test_flexible_idle_duration_tracks_across_ticks_for_prod_and_demo(
             )
         await db_session.flush()
 
-    # Tick 1 at T+0 (window span 10s < 180s) -> NO alert yet
     await _add_stationary_pair(day_now)
     assert await run_analytics_once(db_session, prod_cfg, now=day_now, idle_tracker=tracker) == 1
     assert await db_session.scalar(
         select(Alert).where(Alert.project_id == project.id, Alert.status == "OPEN")
     ) is None
 
-    # Tick 2 at T+100s (elapsed ~120s < 180s) -> still NO alert
     t2 = day_now + timedelta(seconds=100)
     await _add_stationary_pair(t2)
     assert await run_analytics_once(db_session, prod_cfg, now=t2, idle_tracker=tracker) == 1
@@ -359,7 +350,6 @@ async def test_flexible_idle_duration_tracks_across_ticks_for_prod_and_demo(
         select(Alert).where(Alert.project_id == project.id, Alert.status == "OPEN")
     ) is None
 
-    # Tick 3 at T+180s (elapsed ~200s >= 180s) -> EQUIPMENT_IDLE fires!
     t3 = day_now + timedelta(seconds=180)
     await _add_stationary_pair(t3)
     assert await run_analytics_once(db_session, prod_cfg, now=t3, idle_tracker=tracker) == 1
@@ -375,8 +365,6 @@ async def test_flexible_idle_duration_tracks_across_ticks_for_prod_and_demo(
 async def test_night_tick_preserves_daytime_yellow_alert_and_escalation_timer(
     db_session, make_user
 ):
-    """Regression: quiet night ticks must NOT auto-resolve daytime YELLOW alerts
-    or reset their 48h YELLOW->RED escalation timer."""
     admin = await make_user(roles=["admin"])
     day_now = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)  # 15:00 MSK
     project, _stage, cam = await _seed_active_site(
@@ -399,7 +387,6 @@ async def test_night_tick_preserves_daytime_yellow_alert_and_escalation_timer(
     cfg = WorkerRuntimeConfig(window_frames_count=10, min_idle_duration_sec=30)
     tracker = IdleDurationTracker()
 
-    # Daytime tick with empty site -> opens YELLOW EQUIPMENT_DEFICIT with 48h escalate_at
     for sec in (20, 10):
         await monitoring.record_frame_analysis(
             camera_id=cam.id,
@@ -421,8 +408,7 @@ async def test_night_tick_preserves_daytime_yellow_alert_and_escalation_timer(
     original_escalate_at = alert.escalate_at
     assert original_escalate_at is not None
 
-    # Quiet night tick (20:00 UTC == 23:00 MSK) -> YELLOW alert must remain OPEN with same escalate_at
-    night_now = day_now.replace(hour=20, minute=0)
+    night_now = day_now.replace(hour=20, minute=0)  # 23:00 MSK
     for sec in (20, 10):
         await monitoring.record_frame_analysis(
             camera_id=cam.id,
@@ -446,8 +432,6 @@ async def test_night_tick_preserves_daytime_yellow_alert_and_escalation_timer(
 async def test_repeated_ticks_keep_original_evidence_frame_and_do_not_pin_every_frame(
     db_session, make_user
 ):
-    """Regression: subsequent 6s ticks for an already-open violation must keep the
-    original trigger_frame_id instead of pinning every single frame as is_saved_for_report=True."""
     admin = await make_user(roles=["admin"])
     day_now = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)
     project, _stage, cam = await _seed_active_site(
@@ -499,7 +483,6 @@ async def test_repeated_ticks_keep_original_evidence_frame_and_do_not_pin_every_
 async def test_multicam_idle_tracker_uses_offending_camera_window_start_not_stale_other_camera(
     db_session, make_user
 ):
-    """Regression: a stale frame from offline cam2 must not backdate idle start for cam1."""
     admin = await make_user(roles=["admin"])
     day_now = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)
     project, _stage, cam1 = await _seed_active_site(
@@ -517,7 +500,6 @@ async def test_multicam_idle_tracker_uses_offending_camera_window_start_not_stal
     tracker = IdleDurationTracker()
     cfg = WorkerRuntimeConfig(window_frames_count=10, min_idle_duration_sec=900)
 
-    # cam2 went offline 20 minutes ago (within 30m lookback -> becomes global frames[0])
     await monitoring.record_frame_analysis(
         camera_id=cam2.id,
         project_id=project.id,
@@ -527,7 +509,6 @@ async def test_multicam_idle_tracker_uses_offending_camera_window_start_not_stal
         embeddings=[],
         commit=False,
     )
-    # cam1 sees stationary excavator only for the last 10 seconds
     for sec in (10, 5):
         await monitoring.record_frame_analysis(
             camera_id=cam1.id,
@@ -541,7 +522,6 @@ async def test_multicam_idle_tracker_uses_offending_camera_window_start_not_stal
     await db_session.flush()
     assert await run_analytics_once(db_session, cfg, now=day_now, idle_tracker=tracker) == 1
 
-    # Tick 2 at T+6s: cam1 has only been idle ~16s (< 900s) -> must NOT fire EQUIPMENT_IDLE!
     t2 = day_now + timedelta(seconds=6)
     await monitoring.record_frame_analysis(
         camera_id=cam1.id,

@@ -77,10 +77,9 @@ class ProjectListItemResponse(BaseModel):
     schedule_status: str
     current_alert_level: str
     current_special_status: str
-    # Расчетные поля для таблицы Департамента:
     current_stage_name: str | None = None
-    physical_progress_percent: float = 0.0  # По закрытым этапам
-    time_elapsed_percent: float = 0.0       # По календарю
+    physical_progress_percent: float = 0.0
+    time_elapsed_percent: float = 0.0
     critical_alerts_count: int = 0
     created_at: datetime
 

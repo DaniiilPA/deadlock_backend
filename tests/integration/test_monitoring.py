@@ -114,12 +114,10 @@ async def test_multi_camera_analytics_and_live_summary_do_not_multiply_equipment
         db_session, admin.id
     )
 
-    # Deterministic daytime timestamp (12:00 UTC == 15:00 Europe/Moscow)
-    now = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)
+    now = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)  # 15:00 MSK
     shared_vec = [0.9, 0.4, 0.1]
     monitoring = MonitoringService(db_session)
 
-    # 2 cameras seeing the SAME moving excavator ("digger" alias -> "excavator") across 2 timestamps
     for step, dx in enumerate((0, 45)):
         ts = now - timedelta(seconds=20 - step * 10)
         for cam in (cam1, cam2):
@@ -149,7 +147,6 @@ async def test_multi_camera_analytics_and_live_summary_do_not_multiply_equipment
     processed = await run_analytics_once(db_session, cfg, now=now)
     assert processed >= 1
 
-    # Verify project-level interval record was saved with camera_id=None and count=1 (NOT 2!)
     intervals = (
         await db_session.scalars(
             select(CameraIntervalAnalytics).where(
@@ -163,7 +160,6 @@ async def test_multi_camera_analytics_and_live_summary_do_not_multiply_equipment
     assert intervals[0].idle_equipment_count == 0
     assert intervals[0].compliance_status == "NORMAL"
 
-    # Verify live-summary API returns 1 active (NOT 2!)
     resp = await client.get(
         f"/api/v1/projects/{project.id}/live-summary",
         headers=auth_headers_for(admin),
@@ -186,7 +182,6 @@ async def test_live_summary_legacy_per_camera_intervals_not_summed(
     )
 
     now = datetime.now(timezone.utc)
-    # Two legacy rows (camera_id != None) from old worker ticks
     db_session.add_all(
         [
             CameraIntervalAnalytics(
@@ -223,7 +218,6 @@ async def test_live_summary_legacy_per_camera_intervals_not_summed(
     )
     assert resp.status_code == 200
     eq = resp.json()["equipment_realtime"]
-    # Must reflect ONLY the latest row (2 active, 0 idle), NOT 3+2=5!
     assert eq["active_count"] == 2
     assert eq["idle_count"] == 0
     assert eq["detected_total"] == 2
@@ -303,7 +297,6 @@ async def test_vision_capture_once_writes_unique_files_and_validated_frames(
     ).all()
     assert len(frames) == 4
     paths = [f.image_path for f in frames]
-    # All 4 captured files must have unique paths (no same-second overwrite)
     assert len(set(paths)) == 4
     assert all(Path(p).exists() for p in paths)
 
@@ -392,7 +385,6 @@ async def test_vision_capture_isolates_camera_error_and_cleans_up_orphan_jpeg(
     ).all()
     assert len(frames) == 1
     assert frames[0].camera_id == cam2_id
-    # Only cam2's JPEG remains on disk; cam1's orphan JPEG was cleaned up
     disk_files = list(storage_dir.glob("*.jpg"))
     assert len(disk_files) == 1
     assert str(cam2_id) in disk_files[0].name
@@ -409,7 +401,6 @@ async def test_multi_camera_first_tick_with_one_frame_per_camera_is_skipped(
 
     now = datetime.now(timezone.utc)
     monitoring = MonitoringService(db_session)
-    # Only 1 frame per camera (2 frames total across 2 cameras)
     for idx, cam in enumerate((cam1, cam2)):
         await monitoring.record_frame_analysis(
             camera_id=cam.id,

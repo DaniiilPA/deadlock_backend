@@ -26,7 +26,7 @@ def get_schedule_service(session: AsyncSession = Depends(get_db)) -> ScheduleSer
 @router.post(
     "/{project_id}/schedules/apply-template",
     response_model=ApplyTemplateResponse,
-    summary="Автогенерация графика из шаблона ТЗ (Прораб объекта / Админ)",
+    summary="Автогенерация графика из шаблона типа ОКС (Прораб объекта / Админ)",
 )
 async def apply_template(
     project_id: uuid.UUID,
